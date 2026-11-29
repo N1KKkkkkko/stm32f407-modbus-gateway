@@ -21,11 +21,11 @@ static uint8_t RS485_has_last_frame = 0U;
 
 static void RS485_TransportFlush(nmbs_t *nmbs, void *argument);
 static void RS485_ExecuteRequest(
-    const RS485_Request_t *request,
-    RS485_Response_t *response
+    const Modbus_Request_t *request,
+    Modbus_Response_t *response
 );
 static void RS485_SetResponseError(
-    RS485_Response_t *response,
+    Modbus_Response_t *response,
     int32_t error_code)
 {
     if (response == NULL)
@@ -57,8 +57,8 @@ static void RS485_TransportFlush(nmbs_t *nmbs, void *argument)
  *        The raw response frame remains inside RS485_nmbs.msg.buf.
  */
 static void RS485_ExecuteRequest(
-    const RS485_Request_t *request,
-    RS485_Response_t *response)
+    const Modbus_Request_t *request,
+    Modbus_Response_t *response)
 {
     nmbs_error error;
 
@@ -179,8 +179,8 @@ static uint8_t RS485_ModbusServiceInit(void)
  */
 void Task_RS485_Run(void *argument)
 {
-    RS485_Request_t request;
-    RS485_Response_t response;
+    Modbus_Request_t request;
+    Modbus_Response_t response;
 
     (void)argument;
 
@@ -196,18 +196,13 @@ void Task_RS485_Run(void *argument)
         /*
          * Task_Pollin -> Queue_Modbus_Request -> Task_RS485.平时阻塞等待Pollin请求(Queue_Modbus_Request消息队列)
          */
-        if (osMessageQueueGet(
-                Queue_Modbus_RequestHandle,
-                &request,
-                NULL,
-                osWaitForever
-            ) != osOK)
+        if (Modbus_RequestQueueGet(&request) == 0U)
         {
             continue;
         }
 
         /* 接到请求 */
-        response = (RS485_Response_t){
+        response = (Modbus_Response_t){
             .status = RS485_STATUS_ERROR
         };
 
@@ -245,11 +240,6 @@ void Task_RS485_Run(void *argument)
          * Task_RS485 -> Queue_Modbus_Respond -> Task_Pollin.
          * osMessageQueuePut copies the complete response into queue storage.
          */
-        (void)osMessageQueuePut(
-            Queue_Modbus_RespondHandle,
-            &response,
-            0U,
-            osWaitForever
-        );
+        (void)Modbus_ResponseQueuePut(&response);
     }
 }

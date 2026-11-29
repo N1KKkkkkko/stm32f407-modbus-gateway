@@ -19,10 +19,10 @@
 extern osThreadId_t Task_PollinHandle;
 extern osMessageQueueId_t Queue_DeviceData_RxHandle;
 
-/* Queue_Modbus_Request: Task_Pollin -> Task_RS485 (one RS485_Request_t) */
+/* Queue_Modbus_Request: Task_Pollin -> Task_RS485 (one Modbus_Request_t) */
 extern osMessageQueueId_t Queue_Modbus_RequestHandle;
 
-/* Queue_Modbus_Respond: Task_RS485 -> Task_Pollin (one RS485_Response_t) */
+/* Queue_Modbus_Respond: Task_RS485 -> Task_Pollin (one Modbus_Response_t) */
 extern osMessageQueueId_t Queue_Modbus_RespondHandle;
 
 // CubeMX generated mutex handle in freertos.c

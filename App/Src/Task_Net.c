@@ -15,8 +15,8 @@
 #define JSON_PROTO_VER        1         //JSON协议版本
 #define JSON_GW_ID            1         //网关ID
 #define JSON_BUF_SIZE         2048      //JSON缓冲区大小(看情况可改)
-#define TCP_SERVER_IP         "192.168.100.100" //服务器IP，按现场配置修改
-#define TCP_SERVER_PORT       8080      //服务器TCP端口
+#define TCP_SERVER_IP         "192.168.100.10" //服务器IP，按现场配置修改
+#define TCP_SERVER_PORT       1032      //服务器TCP端口
 #define TCP_CONNECT_TIMEOUT_MS 3000U    //短连接建立超时
 #define TCP_SEND_TIMEOUT_MS   3000U     //JSON发送超时
 #define TCP_RETRY_DELAY_MS    1000U     //网络失败后的重试间隔
@@ -68,6 +68,7 @@ typedef struct
     uint8_t ok;             //写入状态
 } JSON_Writer_t;
 
+/* 带越界保护的 snprintf */
 static uint8_t JSON_Write(JSON_Writer_t *writer, const char *format, ...)
 {
     va_list args;
@@ -105,12 +106,14 @@ static uint8_t JSON_Write(JSON_Writer_t *writer, const char *format, ...)
     return 1U;
 }
 
+/* 浮点转换成整数（x 10*n）JSON不支持浮点数，纯计算函数 */
 static long JSON_Scale(float value, float scale)
 {
     float scaled = value * scale;
     return (long)(scaled + ((scaled >= 0.0f) ? 0.5f : -0.5f));
 }
 
+/* 具体的写函数，包含了JSON_Scale和JSON_Write*/
 static uint8_t JSON_WriteItem(
     JSON_Writer_t *writer,
     const DeviceData_Rx_Data_t *item,
@@ -298,7 +301,7 @@ static uint8_t TCP_Client_Connect(int socket_fd)
     return 1U;
 }
 
-static uint8_t TCP_Client_SendAll(
+static uint8_t TCP_Client_Send_Data(
     int socket_fd,
     const char *data,
     uint16_t length)
@@ -353,8 +356,8 @@ static uint8_t TCP_Client_SendAll(
     return 1U;
 }
 
-/* TCP_Client发送函数 */
-uint8_t TCP_Client_Send_Data(const char *data, uint16_t length)
+/* TCP_Client 发送的整个流程 */
+uint8_t TCP_Client_Send_Progress(const char *data, uint16_t length)
 {
     uint8_t send_ok = 0;
     int socket_fd;
@@ -372,7 +375,7 @@ uint8_t TCP_Client_Send_Data(const char *data, uint16_t length)
 
     if (TCP_Client_Connect(socket_fd) != 0U)
     {
-        send_ok = TCP_Client_SendAll(socket_fd, data, length);
+        send_ok = TCP_Client_Send_Data(socket_fd, data, length);
     }
 
     (void)lwip_shutdown(socket_fd, SHUT_RDWR);
@@ -388,7 +391,6 @@ void Task_Net_Run(void *argument)
     static char json_buf[JSON_BUF_SIZE];
     static int json_len;
     static uint8_t block_pending;
-    osStatus_t queue_status;
 
     (void)argument;
 
@@ -405,14 +407,10 @@ void Task_Net_Run(void *argument)
 
         if (block_pending == 0U)
         {
-            queue_status = osMessageQueueGet(
-                Queue_DeviceData_RxHandle,
+            if (DeviceData_QueueGet(
                 &blk,
-                NULL,
                 pdMS_TO_TICKS(BATCH_TIMEOUT_POLL_MS)
-            );
-
-            if (queue_status != osOK)
+            ) == 0U)
             {
                 continue;
             }
@@ -437,7 +435,7 @@ void Task_Net_Run(void *argument)
             }
         }
 
-        if (TCP_Client_Send_Data(json_buf, (uint16_t)json_len) == 0U)
+        if (TCP_Client_Send_Progress(json_buf, (uint16_t)json_len) == 0U)
         {
             /* 发送失败时保留当前JSON原地重试，保持数据和seq顺序。 */
             osDelay(TCP_RETRY_DELAY_MS);

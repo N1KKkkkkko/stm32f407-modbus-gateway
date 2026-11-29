@@ -54,7 +54,7 @@ typedef struct DeviceData_Rx_Data_t {
     } payload; // 数据载荷(实际数据)，支持多种类型，按设备类型解析
 } DeviceData_Rx_Data_t;
 
-// Queue_DeviceData_Rx Item
+/*Queue_DeviceData_Rx Item*/ 
 // 一个队列副本包含最多8条设备数据
 typedef struct DataBlock_t
 {
@@ -63,14 +63,14 @@ typedef struct DataBlock_t
 } DeviceData_Rx_t;
 
 
-// Queue_FlashData Item
+/* Queue_FlashData Item */
 // 只传指针即可，因为长度在结构体里有了，采用解引队列指针，获取内存池数据的方式
 typedef struct {
      DeviceData_Rx_Data_t *data_ptr;
 } FlashData_t;
 
 
-// Queue_LogData Item 
+/* Queue_LogData Item */ 
 // 日志结构体
 typedef struct {
     uint32_t      timestamp;  // 4 字节：发生时间 (Unix时间戳)
@@ -80,7 +80,8 @@ typedef struct {
     uint16_t      reserved;   // 2 字节：预留对齐或存错误码 (如 Modbus 异常码)
 } LogData_t;          // 对齐后 12 字节
 
-/*Task_Pollin发送请求 RS485 的Modbus请求结构体*/
+/* Queue_Modbus_Request */
+//Task_Pollin发送请求 RS485 的Modbus请求结构体
 typedef struct
 {
     uint8_t slave_address;
@@ -88,16 +89,17 @@ typedef struct
     uint16_t register_address;
     uint16_t register_count;
     uint16_t write_value;
-} RS485_Request_t;
+} Modbus_Request_t;
 
-/*Task_Pollin接收Task_RS485 的Modbus数据的结构体*/
+/* Queue_Modbus_Respond */
+//Task_Pollin接收Task_RS485 的Modbus数据的结构体
 typedef struct
 {
     RS485_Status_t status;
     int32_t error_code;
     uint16_t register_count;
     uint16_t registers[RS485_MAX_REGISTERS];
-} RS485_Response_t;
+} Modbus_Response_t;
 
 typedef char DeviceData_RxQueueItemSizeCheck[
     (sizeof(DeviceData_Rx_t) == DEVICE_DATA_RX_QUEUE_ITEM_SIZE) ? 1 : -1
@@ -109,20 +111,28 @@ typedef char LogDataQueueItemSizeCheck[
 
 /*检查队列项大小是否符合标准 */
 typedef char RS485RequestQueueItemSizeCheck[
-    (sizeof(RS485_Request_t) == RS485_REQUEST_QUEUE_ITEM_SIZE) ? 1 : -1
+    (sizeof(Modbus_Request_t) == RS485_REQUEST_QUEUE_ITEM_SIZE) ? 1 : -1
 ];
 
 typedef char RS485ResponseQueueItemSizeCheck[
-    (sizeof(RS485_Response_t) == RS485_RESPONSE_QUEUE_ITEM_SIZE) ? 1 : -1
+    (sizeof(Modbus_Response_t) == RS485_RESPONSE_QUEUE_ITEM_SIZE) ? 1 : -1
 ];
 
 /* 将单条设备数据加入共享批次，满8条后由静态队列复制整块。 */
 void DeviceData_QueueSample(const DeviceData_Rx_Data_t *sample);
 
-/* 将尚未满8条的共享批次立即入队。 */
-void DeviceData_FlushBatch(void);
-
 /* 从首条零散数据开始计时，超时后尝试非阻塞入队。 */
 uint8_t DeviceData_FlushBatchIfExpired(uint32_t timeout_ms);
+
+/* 设备数据队列读取，timeout_tick使用FreeRTOS tick。 */
+uint8_t DeviceData_QueueGet(
+    DeviceData_Rx_t *block,
+    uint32_t timeout_tick);
+
+/* Modbus请求和响应队列操作，阻塞策略由消息模块统一维护。 */
+uint8_t Modbus_RequestQueuePut(const Modbus_Request_t *request);
+uint8_t Modbus_RequestQueueGet(Modbus_Request_t *request);
+uint8_t Modbus_ResponseQueuePut(const Modbus_Response_t *response);
+uint8_t Modbus_ResponseQueueGet(Modbus_Response_t *response);
 
 #endif // APP_MESSAGE_H

@@ -82,9 +82,9 @@ static void RS485_PackRawRegisters(
 static RS485_Status_t RS485_PollDeviceOnce(
     const RS485_SlaveMachine_t *device,
     const RS485_FuncTemplate_t *function,
-    RS485_Response_t *response)
+    Modbus_Response_t *response)
 {
-    RS485_Request_t request;
+    Modbus_Request_t request;
 
     if ((device == NULL) ||
         (device->profile == NULL) ||
@@ -112,7 +112,7 @@ static RS485_Status_t RS485_PollDeviceOnce(
         return RS485_STATUS_ERROR;
     }
 
-    request = (RS485_Request_t){
+    request = (Modbus_Request_t){
         .slave_address = device->slave_address,
         .function = function->function,
         .register_address = function->start_addr,
@@ -120,12 +120,7 @@ static RS485_Status_t RS485_PollDeviceOnce(
         .write_value = 0U
     };
 
-    if (osMessageQueuePut(
-            Queue_Modbus_RequestHandle,
-            &request,
-            0U,
-            osWaitForever
-        ) != osOK)
+    if (Modbus_RequestQueuePut(&request) == 0U)
     {
         response->status = RS485_STATUS_ERROR;
         response->error_code = NMBS_ERROR_TRANSPORT;
@@ -133,12 +128,7 @@ static RS485_Status_t RS485_PollDeviceOnce(
         return RS485_STATUS_ERROR;
     }
 
-    if (osMessageQueueGet(
-            Queue_Modbus_RespondHandle,
-            response,
-            NULL,
-            osWaitForever
-        ) != osOK)
+    if (Modbus_ResponseQueueGet(response) == 0U)
     {
         response->status = RS485_STATUS_ERROR;
         response->error_code = NMBS_ERROR_TRANSPORT;
@@ -181,7 +171,7 @@ static int32_t RS485_FindDueDevice(uint32_t start_tick)
 static void RS485_PublishDeviceData(
     const RS485_SlaveMachine_t *device,
     const RS485_FuncTemplate_t *function,
-    const RS485_Response_t *response,
+    const Modbus_Response_t *response,
     union RS485_DeviceRuntime_t *device_runtime)
 {
     DeviceData_Rx_Data_t device_data = {0};
@@ -218,7 +208,7 @@ static void RS485_PublishDeviceData(
 static RS485_Status_t RS485_ValidateCurrentFunction(
     const RS485_SlaveMachine_t *device,
     const RS485_SlaveMachineState_t *device_state,
-    RS485_Response_t *response)
+    Modbus_Response_t *response)
 {
     const DeviceTypeProfile_t *profile;
 
@@ -302,7 +292,7 @@ static void RS485_HandlePollFailure(
  */
 void Task_Pollin_Run(void *argument)
 {
-    RS485_Response_t response;
+    Modbus_Response_t response;
     uint32_t start_tick;
     uint32_t finish_tick;
     int32_t device_index;
@@ -328,7 +318,7 @@ void Task_Pollin_Run(void *argument)
         device = &RS485_SlaveMachines[device_index];
         function = NULL;                                        
         device_state = &RS485_SlaveMachineStates[device_index]; 
-        response = (RS485_Response_t){
+        response = (Modbus_Response_t){
             .status = RS485_STATUS_ERROR
         };
 
