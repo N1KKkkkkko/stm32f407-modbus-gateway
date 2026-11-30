@@ -67,7 +67,17 @@ void MX_FREERTOS_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+/**
+ * @brief 将标准库字符输出重定向到USART1，避免使用Semihosting。
+ */
+int fputc(int ch, FILE *stream)
+{
+  uint8_t data = (uint8_t)ch;
 
+  (void)stream;
+  (void)HAL_UART_Transmit(&huart1, &data, 1U, 100U);
+  return ch;
+}
 
 /* USER CODE END 0 */
 
