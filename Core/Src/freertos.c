@@ -26,20 +26,20 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "app_tasks.h"
+#include "iwdg.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 typedef StaticTask_t osStaticThreadDef_t;
 typedef StaticQueue_t osStaticMessageQDef_t;
 typedef StaticSemaphore_t osStaticMutexDef_t;
-typedef StaticSemaphore_t osStaticSemaphoreDef_t;
 /* USER CODE BEGIN PTD */
 
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define APP_WATCHDOG_ENABLE 0U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -55,7 +55,7 @@ typedef StaticSemaphore_t osStaticSemaphoreDef_t;
 osThreadId_t defaultTaskHandle;
 const osThreadAttr_t defaultTask_attributes = {
   .name = "defaultTask",
-  .stack_size = 128 * 4,
+  .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityNormal,
 };
 /* Definitions for Task_Net */
@@ -217,6 +217,7 @@ const osMutexAttr_t Mutex_P_R_attributes = {
   .cb_mem = &Mutex_P_RControlBlock,
   .cb_size = sizeof(Mutex_P_RControlBlock),
 };
+
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
 
@@ -244,15 +245,14 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
 
   /* USER CODE END Init */
+  /* Create the mutex(es) */
   /* creation of Mutex_P_R */
   Mutex_P_RHandle = osMutexNew(&Mutex_P_R_attributes);
 
-  /* Create the mutex(es) */
   /* USER CODE BEGIN RTOS_MUTEX */
   /* add mutexes, ... */
   /* USER CODE END RTOS_MUTEX */
 
-  /* Create the semaphore(s) */
   /* USER CODE BEGIN RTOS_SEMAPHORES */
   /* add semaphores, ... */
   /* USER CODE END RTOS_SEMAPHORES */
@@ -331,10 +331,21 @@ void StartDefaultTask(void *argument)
   /* init code for LWIP */
   MX_LWIP_Init();
   /* USER CODE BEGIN StartDefaultTask */
+#if (APP_WATCHDOG_ENABLE != 0U)
+  /* 调试暂停时冻结IWDG，防止调试器停下后触发看门狗复位。 */
+  __HAL_DBGMCU_FREEZE_IWDG();
+
+  /* LWIP初始化完成后再启动看门狗，避免启动阶段发生超时复位。 */
+  MX_IWDG_Init();
+#endif
+
   /* Infinite loop */
   for(;;)
   {
-    osDelay(1);
+#if (APP_WATCHDOG_ENABLE != 0U)
+    HAL_IWDG_Refresh(&hiwdg);
+#endif
+    osDelay(100);
   }
   /* USER CODE END StartDefaultTask */
 }

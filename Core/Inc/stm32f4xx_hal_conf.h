@@ -222,14 +222,15 @@
 /* Section 2: PHY configuration section */
 
 /*  PHY Address*/
-#define _PHY_ADDRESS
+#define DP83848_PHY_ADDRESS             0x01U
+#define _PHY_ADDRESS                    DP83848_PHY_ADDRESS
 /* PHY Reset delay these values are based on a 1 ms Systick interrupt*/
 #define PHY_RESET_DELAY                 0x000000FFU
 /* PHY Configuration delay */
 #define PHY_CONFIG_DELAY                0x00000FFFU
 
-#define PHY_READ_TO                     0x0000FFFFU
-#define PHY_WRITE_TO                    0x0000FFFFU
+#define PHY_READ_TO                     0x00000014U
+#define PHY_WRITE_TO                    0x00000014U
 
 /* Section 3: Common PHY Registers */
 
@@ -252,10 +253,10 @@
 #define PHY_JABBER_DETECTION            ((uint16_t)0x0002U)  /*!< Jabber condition detected            */
 
 /* Section 4: Extended PHY Registers */
-#define PHY_SR                          ((uint16_t))    /*!< PHY status register Offset                      */
+#define PHY_SR                          ((uint16_t)0x0010U) /*!< PHY status register Offset                  */
 
-#define PHY_SPEED_STATUS                ((uint16_t))  /*!< PHY Speed mask                                  */
-#define PHY_DUPLEX_STATUS               ((uint16_t))  /*!< PHY Duplex mask                                 */
+#define PHY_SPEED_STATUS                ((uint16_t)0x0002U) /*!< PHY Speed mask                              */
+#define PHY_DUPLEX_STATUS               ((uint16_t)0x0004U) /*!< PHY Duplex mask                             */
 
 /* ################## SPI peripheral configuration ########################## */
 

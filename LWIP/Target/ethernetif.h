@@ -31,6 +31,7 @@
 /* USER CODE END 0 */
 
 /* Exported functions ------------------------------------------------------- */
+HAL_StatusTypeDef MX_ETH_Init(void);
 err_t ethernetif_init(struct netif *netif);
 
 void ethernetif_input(void* argument);

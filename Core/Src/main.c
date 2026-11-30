@@ -55,6 +55,7 @@
 
 /* USER CODE BEGIN PV */
 volatile uint32_t TimeStamp = 0U;
+volatile uint32_t MainInitStage = 0U;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -67,6 +68,7 @@ void MX_FREERTOS_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+
 /* USER CODE END 0 */
 
 /**
@@ -77,7 +79,7 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  MainInitStage = 1U;
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -86,14 +88,14 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
-
+  MainInitStage = 2U;
   /* USER CODE END Init */
 
   /* Configure the system clock */
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
-
+  MainInitStage = 3U;
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -103,11 +105,19 @@ int main(void)
   MX_SPI2_Init();
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
-  MX_IWDG_Init();
   MX_ADC1_Init();
   MX_RTC_Init();
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
+  MainInitStage = 4U;
+
+  /* ETH硬件初始化必须放在SystemClock_Config之后、FreeRTOS启动之前。 */
+  if (MX_ETH_Init() != HAL_OK)
+  {
+    Error_Handler();
+  }
+  MainInitStage = 5U;
+
   TimeStamp = Timestamp_Init(); //初始化当前时间戳，单位为秒，UTC
 
   if (Time3_Start() == 0U) //启动TIM3，独立维护TimeStamp
@@ -115,6 +125,7 @@ int main(void)
     Error_Handler();
   }
 
+  MainInitStage = 6U;
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -198,6 +209,7 @@ void SystemClock_Config(void)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
+  MainInitStage = 0xEEEE0001U;
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
   while (1)

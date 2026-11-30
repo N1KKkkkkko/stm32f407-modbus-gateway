@@ -43,7 +43,7 @@
 #define TIME_WAITING_FOR_INPUT ( portMAX_DELAY )
 /* USER CODE BEGIN OS_THREAD_STACK_SIZE_WITH_RTOS */
 /* Stack size of the interface thread */
-#define INTERFACE_THREAD_STACK_SIZE ( 350 )
+#define INTERFACE_THREAD_STACK_SIZE ( 1024 )
 /* USER CODE END OS_THREAD_STACK_SIZE_WITH_RTOS */
 /* Network interface name */
 #define IFNAME0 's'
@@ -52,6 +52,7 @@
 /* ETH Setting  */
 #define ETH_DMA_TRANSMIT_TIMEOUT               ( 20U )
 #define ETH_TX_BUFFER_MAX             ((ETH_TX_DESC_CNT) * 2U)
+#define ETH_AUTONEG_RETRY_MS                   ( 2000U )
 
 /* USER CODE BEGIN 1 */
 
@@ -104,6 +105,13 @@ ETH_DMADescTypeDef  DMARxDscrTab[ETH_RX_DESC_CNT]; /* Ethernet Rx DMA Descriptor
 ETH_DMADescTypeDef  DMATxDscrTab[ETH_TX_DESC_CNT]; /* Ethernet Tx DMA Descriptors */
 
 /* USER CODE BEGIN 2 */
+/* 网络诊断变量，可在Keil的Watch窗口中直接观察。 */
+volatile uint32_t EthernetPhyStatus = 0xFFFFFFFFU;
+volatile uint32_t EthernetPhySpecial = 0xFFFFFFFFU;
+volatile uint32_t EthernetPhyReadStatus = (uint32_t)HAL_ERROR;
+volatile uint32_t EthernetEthInitStatus = (uint32_t)HAL_ERROR;
+volatile uint8_t EthernetLinkIsUp = 0U;
+volatile uint8_t EthernetPhyInitDone = 0U;
 
 /* USER CODE END 2 */
 
@@ -122,6 +130,44 @@ ETH_TxPacketConfig TxConfig;
 /* USER CODE BEGIN 3 */
 
 /* USER CODE END 3 */
+
+/**
+ * @brief  在进入FreeRTOS前完成ETH硬件、PHY和MDIO初始化。
+ * @retval HAL状态
+ */
+HAL_StatusTypeDef MX_ETH_Init(void)
+{
+  static uint8_t MACAddr[6] =
+  {
+    0x00U, 0x80U, 0xE1U, 0x00U, 0x00U, 0x00U
+  };
+  HAL_StatusTypeDef status;
+
+  heth.Instance = ETH;
+  heth.Init.MACAddr = MACAddr;
+  heth.Init.MediaInterface = HAL_ETH_RMII_MODE;
+  heth.Init.TxDesc = DMATxDscrTab;
+  heth.Init.RxDesc = DMARxDscrTab;
+  heth.Init.RxBuffLen = 1536U;
+
+  status = HAL_ETH_Init(&heth);
+  if (status != HAL_OK)
+  {
+    EthernetEthInitStatus = (uint32_t)status;
+    return status;
+  }
+
+  /* ETH初始化完成后设置MDIO时钟分频。 */
+  HAL_ETH_SetMDIOClockRange(&heth);
+
+  memset(&TxConfig, 0, sizeof(ETH_TxPacketConfig));
+  TxConfig.Attributes = ETH_TX_PACKETS_FEATURES_CSUM | ETH_TX_PACKETS_FEATURES_CRCPAD;
+  TxConfig.ChecksumCtrl = ETH_CHECKSUM_IPHDR_PAYLOAD_INSERT_PHDR_CALC;
+  TxConfig.CRCPadCtrl = ETH_CRC_PAD_INSERT;
+
+  EthernetEthInitStatus = (uint32_t)HAL_OK;
+  return HAL_OK;
+}
 
 /* Private functions ---------------------------------------------------------*/
 void pbuf_free_custom(struct pbuf *p);
@@ -173,41 +219,17 @@ void HAL_ETH_ErrorCallback(ETH_HandleTypeDef *handlerEth)
  */
 static void low_level_init(struct netif *netif)
 {
-  HAL_StatusTypeDef hal_eth_init_status = HAL_OK;
 /* USER CODE BEGIN OS_THREAD_ATTR_CMSIS_RTOS_V2 */
   osThreadAttr_t attributes;
 /* USER CODE END OS_THREAD_ATTR_CMSIS_RTOS_V2 */
 /* USER CODE BEGIN low_level_init Variables Initialization for User BSP */
 
 /* USER CODE END low_level_init Variables Initialization for User BSP */
-  /* Start ETH HAL Init */
-
-   uint8_t MACAddr[6] ;
-  heth.Instance = ETH;
-  MACAddr[0] = 0x00;
-  MACAddr[1] = 0x80;
-  MACAddr[2] = 0xE1;
-  MACAddr[3] = 0x00;
-  MACAddr[4] = 0x00;
-  MACAddr[5] = 0x00;
-  heth.Init.MACAddr = &MACAddr[0];
-  heth.Init.MediaInterface = HAL_ETH_RMII_MODE;
-  heth.Init.TxDesc = DMATxDscrTab;
-  heth.Init.RxDesc = DMARxDscrTab;
-  heth.Init.RxBuffLen = 1536;
-
-  /* USER CODE BEGIN MACADDRESS */
-
-  /* USER CODE END MACADDRESS */
-
-  hal_eth_init_status = HAL_ETH_Init(&heth);
-
-  memset(&TxConfig, 0 , sizeof(ETH_TxPacketConfig));
-  TxConfig.Attributes = ETH_TX_PACKETS_FEATURES_CSUM | ETH_TX_PACKETS_FEATURES_CRCPAD;
-  TxConfig.ChecksumCtrl = ETH_CHECKSUM_IPHDR_PAYLOAD_INSERT_PHDR_CALC;
-  TxConfig.CRCPadCtrl = ETH_CRC_PAD_INSERT;
-
-  /* End ETH HAL Init */
+  /* ETH硬件由main在调度器启动前初始化，此处只检查状态。 */
+  if (HAL_ETH_GetState(&heth) != HAL_ETH_STATE_READY)
+  {
+    Error_Handler();
+  }
 
   /* Initialize the RX POOL */
   LWIP_MEMPOOL_INIT(RX_POOL);
@@ -255,17 +277,9 @@ static void low_level_init(struct netif *netif)
 
 /* USER CODE END low_level_init Code 1 for User BSP */
 
-  if (hal_eth_init_status == HAL_OK)
-  {
 /* USER CODE BEGIN low_level_init Code 2 for User BSP */
 
 /* USER CODE END low_level_init Code 2 for User BSP */
-
-  }
-  else
-  {
-    Error_Handler();
-  }
 #endif /* LWIP_ARP || LWIP_ETHERNET */
 
 /* USER CODE BEGIN LOW_LEVEL_INIT */
@@ -516,6 +530,14 @@ u32_t sys_now(void)
   */
 void ethernet_link_thread(void* argument)
 {
+  struct netif *netif = (struct netif *)argument;
+  ETH_MACConfigTypeDef mac_config;
+  HAL_StatusTypeDef phy_read_status;
+  uint32_t phy_status;
+  uint32_t phy_special;
+  uint32_t no_link_time_ms = 0U;
+  uint8_t link_is_up = 0U;
+  uint8_t phy_init_done = 0U;
 
 /* USER CODE BEGIN ETH link init */
 
@@ -525,6 +547,116 @@ void ethernet_link_thread(void* argument)
   {
 
 /* USER CODE BEGIN ETH link Thread core code for User BSP */
+    if (phy_init_done == 0U)
+    {
+      /* PHY复位和自动协商在任务上下文执行，避免阻塞main启动流程。 */
+      if ((HAL_ETH_WritePHYRegister(
+               &heth,
+               DP83848_PHY_ADDRESS,
+               PHY_BCR,
+               PHY_RESET) == HAL_OK))
+      {
+        osDelay(100U);
+        if (HAL_ETH_WritePHYRegister(
+                &heth,
+                DP83848_PHY_ADDRESS,
+                PHY_BCR,
+                PHY_AUTONEGOTIATION | PHY_RESTART_AUTONEGOTIATION) == HAL_OK)
+        {
+          phy_init_done = 1U;
+          EthernetPhyInitDone = 1U;
+        }
+      }
+
+      if (phy_init_done == 0U)
+      {
+        osDelay(1000U);
+        continue;
+      }
+    }
+
+    phy_read_status = HAL_ETH_ReadPHYRegister(
+        &heth,
+        DP83848_PHY_ADDRESS,
+        PHY_BSR,
+        &phy_status);
+    EthernetPhyReadStatus = (uint32_t)phy_read_status;
+    if (phy_read_status == HAL_OK)
+    {
+      EthernetPhyStatus = phy_status;
+    }
+
+    if ((phy_read_status == HAL_OK) &&
+        ((phy_status & PHY_LINKED_STATUS) != 0U))
+    {
+      no_link_time_ms = 0U;
+      if (link_is_up == 0U)
+      {
+        if (HAL_ETH_ReadPHYRegister(
+                &heth,
+                DP83848_PHY_ADDRESS,
+                PHY_SR,
+                &phy_special
+            ) != HAL_OK)
+        {
+          phy_special = 0U;
+        }
+        EthernetPhySpecial = phy_special;
+
+        if ((HAL_ETH_GetMACConfig(&heth, &mac_config) == HAL_OK))
+        {
+          /* DP83848的速度位为1时表示10M，为0时表示100M。 */
+          mac_config.Speed =
+              ((phy_special & PHY_SPEED_STATUS) != 0U)
+                  ? ETH_SPEED_10M
+                  : ETH_SPEED_100M;
+          mac_config.DuplexMode =
+              ((phy_special & PHY_DUPLEX_STATUS) != 0U)
+                  ? ETH_FULLDUPLEX_MODE
+                  : ETH_HALFDUPLEX_MODE;
+
+          if (HAL_ETH_SetMACConfig(&heth, &mac_config) == HAL_OK)
+          {
+            /* MAC配置完成后启动ETH收发，避免在STARTED状态修改MAC配置失败。 */
+            if (HAL_ETH_Start_IT(&heth) == HAL_OK)
+            {
+              netif_set_link_up(netif);
+              link_is_up = 1U;
+              EthernetLinkIsUp = 1U;
+            }
+          }
+        }
+      }
+    }
+    else if (link_is_up != 0U)
+    {
+      (void)HAL_ETH_Stop_IT(&heth);
+      netif_set_link_down(netif);
+      link_is_up = 0U;
+      EthernetLinkIsUp = 0U;
+
+      /* 链路中断后立即重新启动PHY自动协商。 */
+      (void)HAL_ETH_WritePHYRegister(
+          &heth,
+          DP83848_PHY_ADDRESS,
+          PHY_BCR,
+          PHY_AUTONEGOTIATION | PHY_RESTART_AUTONEGOTIATION);
+      no_link_time_ms = 0U;
+    }
+    else
+    {
+      no_link_time_ms += 100U;
+      if (no_link_time_ms >= ETH_AUTONEG_RETRY_MS)
+      {
+        /* 冷启动首次自动协商可能失败，周期性重试以保证上电可恢复。 */
+        (void)HAL_ETH_WritePHYRegister(
+            &heth,
+            DP83848_PHY_ADDRESS,
+            PHY_BCR,
+            PHY_AUTONEGOTIATION | PHY_RESTART_AUTONEGOTIATION);
+        no_link_time_ms = 0U;
+      }
+    }
 
 /* USER CODE END ETH link Thread core code for User BSP */
 
