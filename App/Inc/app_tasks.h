@@ -15,6 +15,9 @@
 #include "app_message.h"
 #include "app_protocal.h"
 
+/* 0：关闭Task_Edge；1：启用Task_Edge。 */
+#define APP_EDGE_TASK_ENABLE 1U
+
 // CubeMX generated task handle in freertos.c
 extern osThreadId_t Task_PollinHandle;
 extern osMessageQueueId_t Queue_DeviceData_RxHandle;
@@ -39,6 +42,12 @@ typedef struct
     volatile uint32_t rs485_poll_attempts;
     volatile uint32_t rs485_poll_success;
     volatile int32_t rs485_last_error;
+    volatile uint32_t rs485_uart_error_count;
+    volatile uint32_t rs485_uart_error_code;
+    volatile uint32_t rs485_rx_bytes;
+    volatile uint32_t rs485_tx_frames;
+    volatile uint32_t rs485_tx_bytes;
+    volatile uint32_t rs485_ring_overflow;
     volatile uint32_t adc_sample_ready;
     volatile uint32_t adc_error_count;
     volatile uint32_t net_waiting_queue;

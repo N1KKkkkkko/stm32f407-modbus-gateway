@@ -424,7 +424,12 @@ void Task_FStorage_Entry(void *argument)
 void Task_Edge_Entry(void *argument)
 {
   /* USER CODE BEGIN Task_Edge_Entry */
+#if (APP_EDGE_TASK_ENABLE != 0U)
   Task_Edge_Run(argument);
+#else
+  /* 关闭Edge时挂起任务，避免温度采集和任务优先级影响Pollin观察。 */
+  (void)osThreadSuspend(osThreadGetId());
+#endif
   /* USER CODE END Task_Edge_Entry */
 }
 
