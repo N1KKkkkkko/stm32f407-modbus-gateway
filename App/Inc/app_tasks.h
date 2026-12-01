@@ -28,6 +28,37 @@ extern osMessageQueueId_t Queue_Modbus_RespondHandle;
 // CubeMX generated mutex handle in freertos.c
 extern osMutexId_t Mutex_P_RHandle;
 
+/* 全局调试状态，使用volatile保证Keil的Watch窗口可以直接查看。 */
+typedef struct
+{
+    volatile uint32_t temp_enqueue_ok;
+    volatile uint32_t temp_enqueue_drop;
+    volatile uint32_t queue_items;
+    volatile uint32_t rs485_batch_count;
+    volatile uint32_t rs485_online;
+    volatile uint32_t rs485_poll_attempts;
+    volatile uint32_t rs485_poll_success;
+    volatile int32_t rs485_last_error;
+    volatile uint32_t adc_sample_ready;
+    volatile uint32_t adc_error_count;
+    volatile uint32_t net_waiting_queue;
+    volatile uint32_t net_link_ready;
+    volatile uint32_t net_block_pending;
+    volatile uint32_t net_json_len;
+    volatile uint32_t net_connect_attempts;
+    volatile uint32_t net_connect_failures;
+    volatile uint32_t net_connect_stage;
+    volatile int32_t net_connect_result;
+    volatile int32_t net_connect_select_result;
+    volatile int32_t net_connect_socket_error;
+    volatile uint32_t net_send_failures;
+    volatile uint32_t net_send_success;
+    volatile uint32_t net_seq;
+    volatile int32_t net_last_errno;
+} AppDebug_t;
+
+extern volatile AppDebug_t g_app_debug;
+
 // Task_Edge.c
 extern volatile uint32_t TimeStamp;
 uint32_t Timestamp_Init(void);

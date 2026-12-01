@@ -37,6 +37,7 @@ static RS485_SlaveMachineState_t
     RS485_SlaveMachineStates[RS485_SLAVE_MACHINE_COUNT];
 
 static uint32_t RS485_PollCursor = 0U;
+static DeviceData_Rx_t RS485_DeviceDataBatch;
 
 /* 当前设备只使用专用payload和专用解析函数，通用原始负载路径不参与编译。 */
 #if 0
@@ -200,7 +201,32 @@ static void RS485_PublishDeviceData(
 
     if (device_data.data_len > 0U)
     {
-        DeviceData_QueueSample(&device_data);
+        if (Queue_DeviceData_RxHandle == NULL)
+        {
+            return;
+        }
+
+        RS485_DeviceDataBatch.data[
+            RS485_DeviceDataBatch.data_count] = device_data;
+        RS485_DeviceDataBatch.data_count++;
+        g_app_debug.rs485_batch_count =
+            RS485_DeviceDataBatch.data_count;
+
+        if (RS485_DeviceDataBatch.data_count >= ITEM_PER_BLOCK)
+        {
+            while (osMessageQueuePut(
+                       Queue_DeviceData_RxHandle,
+                       &RS485_DeviceDataBatch,
+                       0U,
+                       osWaitForever) != osOK)
+            {
+                osDelay(1U);
+            }
+            RS485_DeviceDataBatch.data_count = 0U;
+            g_app_debug.rs485_batch_count = 0U;
+            g_app_debug.queue_items =
+                osMessageQueueGetCount(Queue_DeviceData_RxHandle);
+        }
     }
 }
 
@@ -264,6 +290,7 @@ static void RS485_HandlePollFailure(
 {
     device_state->last_error = error_code;
     device_state->online = 0U;
+    g_app_debug.rs485_online = 0U;
 
     if ((error_code != NMBS_ERROR_INVALID_ARGUMENT) &&
         (device_state->retry_count < RS485_POLL_MAX_RETRIES))  //可重试
@@ -334,6 +361,7 @@ void Task_Pollin_Run(void *argument)
                 &device->profile->func_table[
                     device_state->function_index        //设备状态里保存了功能index
                 ];
+            g_app_debug.rs485_poll_attempts++;
             result = RS485_PollDeviceOnce(device, function, &response);
         }
 
@@ -341,7 +369,10 @@ void Task_Pollin_Run(void *argument)
 
         if (result == RS485_STATUS_OK) //状态正常
         {
+            g_app_debug.rs485_poll_success++;
+            g_app_debug.rs485_last_error = 0;
             device_state->online = 1U;       
+            g_app_debug.rs485_online = 1U;
             device_state->retry_count = 0U;
             RS485_PublishDeviceData(
                 device,
@@ -368,6 +399,7 @@ void Task_Pollin_Run(void *argument)
         }
         else                            //状态异常
         {
+            g_app_debug.rs485_last_error = response.error_code;
             RS485_HandlePollFailure(
                 device,
                 device_state,

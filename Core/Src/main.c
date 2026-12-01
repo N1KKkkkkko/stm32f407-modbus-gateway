@@ -56,6 +56,7 @@
 /* USER CODE BEGIN PV */
 volatile uint32_t TimeStamp = 0U;
 volatile uint32_t MainInitStage = 0U;
+volatile uint32_t dataget = 0U;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
