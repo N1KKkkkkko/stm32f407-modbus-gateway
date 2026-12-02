@@ -150,8 +150,8 @@ uint8_t Temp_Start(void) //启动ADC-DMA采样，返回1表示成功，0表示�
 {
     s_adc_sample_ready = 0U; //adc采样完成标志位初始化
     s_adc_error_count = 0U; //adc采样错误计数初始化
-    g_app_debug.adc_sample_ready = 0U;
-    g_app_debug.adc_error_count = 0U;
+    APP_DEBUG_SET(adc_sample_ready, 0U);
+    APP_DEBUG_SET(adc_error_count, 0U);
 
     if (HAL_ADC_Start_DMA(
             &hadc1,
@@ -171,7 +171,7 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc) //weak函数可以在这�
     {
         __DMB();
         s_adc_sample_ready = 1U;
-        g_app_debug.adc_sample_ready = 1U;
+        APP_DEBUG_SET(adc_sample_ready, 1U);
     }
 }
 
@@ -181,8 +181,8 @@ void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)  //weak函数可以在这里
     {
         s_adc_sample_ready = 0U;
         s_adc_error_count++;
-        g_app_debug.adc_sample_ready = 0U;
-        g_app_debug.adc_error_count = s_adc_error_count;
+        APP_DEBUG_SET(adc_sample_ready, 0U);
+        APP_DEBUG_SET(adc_error_count, s_adc_error_count);
     }
 }
 
@@ -206,7 +206,7 @@ uint8_t Get_Temp(DeviceData_Rx_Data_t *temp_data) //传指针可以给实际数�
         return 0U;
     }
     s_adc_sample_ready = 0U; //重置采样完成标志位，准备下一次采样
-    g_app_debug.adc_sample_ready = 0U;
+    APP_DEBUG_SET(adc_sample_ready, 0U);
 
     temp_raw = s_adc_dma_buffer[ADC_TEMP_SENSOR_INDEX];//读取温度传感器ADC原始值 1通道
     vrefint_raw = s_adc_dma_buffer[ADC_VREFINT_INDEX];//读取VREFINT ADC原始值 2通道
@@ -252,7 +252,7 @@ void Task_Edge_Run(void *argument)
 
     if (Get_Temp(&temp_data) != 0U)
     {
-      (void)DeviceData_QueueTemperatureSample(&temp_data);
+      DeviceData_UpdateTemperatureSample(&temp_data);
     }
   }
 }

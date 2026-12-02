@@ -8,44 +8,84 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "cmsis_os.h"
-#include <string.h>
 
 #include "app_tasks.h"
 
 volatile AppDebug_t g_app_debug;
 
-static DeviceData_Rx_t DeviceData_TempBlock;
+#define DEVICE_DATA_RS485_CAPACITY (ITEM_PER_BLOCK - 1U)
+#define DEVICE_DATA_TEMP_INDEX     (ITEM_PER_BLOCK - 1U)
 
-/* 将网关温度作为独立块提交，不占用RS485的8条数据槽位。 */
-uint8_t DeviceData_QueueTemperatureSample(
-    const DeviceData_Rx_Data_t *sample)
+static DeviceData_Rx_t DeviceData_Batch;
+static DeviceData_Rx_t DeviceData_SubmitBlock;
+
+/* 将当前批次复制到提交快照，并清空下一批的计数。 */
+static uint8_t DeviceData_PrepareSubmit(void)
+{
+    uint8_t ready = 0U;
+
+    taskENTER_CRITICAL();
+    if (DeviceData_Batch.data_count >= DEVICE_DATA_RS485_CAPACITY)
+    {
+        DeviceData_SubmitBlock = DeviceData_Batch;
+        DeviceData_Batch.data_count = 0U;
+        ready = 1U;
+    }
+    taskEXIT_CRITICAL();
+
+    return ready;
+}
+
+/* 将单条RS485数据写入批次，满9条后统一提交。 */
+void DeviceData_QueueDeviceSample(const DeviceData_Rx_Data_t *sample)
 {
     if ((sample == NULL) || (Queue_DeviceData_RxHandle == NULL))
     {
-        return 0U;
+        return;
     }
 
-    (void)memset(
-        &DeviceData_TempBlock,
-        0,
-        sizeof(DeviceData_TempBlock));
-    DeviceData_TempBlock.temp_data = *sample;
-    DeviceData_TempBlock.temperature_valid = 1U;
-
-    if (osMessageQueuePut(
-            Queue_DeviceData_RxHandle,
-            &DeviceData_TempBlock,
-            0U,
-            0U) == osOK)
+    taskENTER_CRITICAL();
+    if (DeviceData_Batch.data_count < DEVICE_DATA_RS485_CAPACITY)
     {
-        g_app_debug.temp_enqueue_ok++;
-        g_app_debug.queue_items =
-            osMessageQueueGetCount(Queue_DeviceData_RxHandle);
-        return 1U;
+        DeviceData_Batch.data[DeviceData_Batch.data_count] = *sample;
+        DeviceData_Batch.data_count++;
+        APP_DEBUG_SET(
+            rs485_batch_count,
+            DeviceData_Batch.data_count);
+    }
+    taskEXIT_CRITICAL();
+
+    if (DeviceData_PrepareSubmit() != 0U)
+    {
+        while (osMessageQueuePut(
+                   Queue_DeviceData_RxHandle,
+                   &DeviceData_SubmitBlock,
+                   0U,
+                   osWaitForever) != osOK)
+        {
+            osDelay(1U);
+        }
+
+        APP_DEBUG_SET(
+            queue_items,
+            osMessageQueueGetCount(Queue_DeviceData_RxHandle));
+        APP_DEBUG_SET(rs485_batch_count, 0U);
+    }
+}
+
+/* Edge只更新温度专用槽，不直接操作队列。 */
+void DeviceData_UpdateTemperatureSample(
+    const DeviceData_Rx_Data_t *sample)
+{
+    if (sample == NULL)
+    {
+        return;
     }
 
-    g_app_debug.temp_enqueue_drop++;
-    return 0U;
+    taskENTER_CRITICAL();
+    DeviceData_Batch.data[DEVICE_DATA_TEMP_INDEX] = *sample;
+    APP_DEBUG_ADD(temp_update_ok, 1U);
+    taskEXIT_CRITICAL();
 }
 
 /* 从设备数据队列读取一个8条数据块。 */
@@ -58,20 +98,21 @@ uint8_t DeviceData_QueueGet(
         return 0U;
     }
 
-    g_app_debug.net_waiting_queue = 1U;
+    APP_DEBUG_SET(net_waiting_queue, 1U);
     if (osMessageQueueGet(
             Queue_DeviceData_RxHandle,
             block,
             NULL,
             timeout_tick) == osOK)
     {
-        g_app_debug.net_waiting_queue = 0U;
-        g_app_debug.queue_items =
-            osMessageQueueGetCount(Queue_DeviceData_RxHandle);
+        APP_DEBUG_SET(net_waiting_queue, 0U);
+        APP_DEBUG_SET(
+            queue_items,
+            osMessageQueueGetCount(Queue_DeviceData_RxHandle));
         return 1U;
     }
 
-    g_app_debug.net_waiting_queue = 1U;
+    APP_DEBUG_SET(net_waiting_queue, 1U);
     return 0U;
 }
 

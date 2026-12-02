@@ -47,7 +47,7 @@ static void RS485_RingPushFromISR(const uint8_t *data, uint16_t length)
         if (next_head == RS485_ring_tail)       
         {
             RS485_uart_error = 1U;
-            g_app_debug.rs485_ring_overflow++;
+            APP_DEBUG_ADD(rs485_ring_overflow, 1U);
             break;
         }
 
@@ -68,7 +68,7 @@ static uint8_t RS485_RingPop(uint8_t *data)
     }
 
     *data = RS485_ring_buffer[RS485_ring_tail];
-    g_app_debug.rs485_rx_bytes++;
+    APP_DEBUG_ADD(rs485_rx_bytes, 1U);
     __DMB();
     RS485_ring_tail = (uint16_t)((RS485_ring_tail + 1U) %
                                  RS485_RING_BUFFER_SIZE);
@@ -172,8 +172,8 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     if (huart->Instance == USART2)
     {
         RS485_uart_error = 1U;
-        g_app_debug.rs485_uart_error_count++;
-        g_app_debug.rs485_uart_error_code = huart->ErrorCode;
+        APP_DEBUG_ADD(rs485_uart_error_count, 1U);
+        APP_DEBUG_SET(rs485_uart_error_code, huart->ErrorCode);
         RS485_SignalRxFromISR();
     }
 }
@@ -372,7 +372,7 @@ int32_t RS485_PortWrite(
         (uint32_t)huart2.Init.BaudRate;
     timeout_ms += 50U;
 
-    g_app_debug.rs485_tx_frames++;
+    APP_DEBUG_ADD(rs485_tx_frames, 1U);
     HAL_GPIO_WritePin(
         RS485_DE_NRE_GPIO_Port,
         RS485_DE_NRE_Pin,
@@ -406,7 +406,7 @@ int32_t RS485_PortWrite(
     if (__HAL_UART_GET_FLAG(&huart2, UART_FLAG_TC) != RESET)
     {
         transmit_complete = 1U;
-        g_app_debug.rs485_tx_bytes += count;
+        APP_DEBUG_ADD(rs485_tx_bytes, count);
     }
 
     HAL_GPIO_WritePin(

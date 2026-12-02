@@ -18,6 +18,9 @@
 /* 0：关闭Task_Edge；1：启用Task_Edge。 */
 #define APP_EDGE_TASK_ENABLE 1U
 
+/* 0：关闭全局调试计数；1：启用调试计数。 */
+#define APP_DEBUG_ENABLE 1U
+
 // CubeMX generated task handle in freertos.c
 extern osThreadId_t Task_PollinHandle;
 extern osMessageQueueId_t Queue_DeviceData_RxHandle;
@@ -34,8 +37,7 @@ extern osMutexId_t Mutex_P_RHandle;
 /* 全局调试状态，使用volatile保证Keil的Watch窗口可以直接查看。 */
 typedef struct
 {
-    volatile uint32_t temp_enqueue_ok;
-    volatile uint32_t temp_enqueue_drop;
+    volatile uint32_t temp_update_ok;
     volatile uint32_t queue_items;
     volatile uint32_t rs485_batch_count;
     volatile uint32_t rs485_online;
@@ -67,6 +69,14 @@ typedef struct
 } AppDebug_t;
 
 extern volatile AppDebug_t g_app_debug;
+
+#if (APP_DEBUG_ENABLE != 0U)
+#define APP_DEBUG_SET(field, value) (g_app_debug.field = (value))
+#define APP_DEBUG_ADD(field, value) (g_app_debug.field += (value))
+#else
+#define APP_DEBUG_SET(field, value) ((void)0)
+#define APP_DEBUG_ADD(field, value) ((void)0)
+#endif
 
 // Task_Edge.c
 extern volatile uint32_t TimeStamp;

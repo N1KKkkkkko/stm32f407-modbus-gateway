@@ -15,8 +15,8 @@
 
 #define MAX_PAYLOAD_LEN 16
 #define POOL_BLOCK_COUNT 30  // 内存池 30 块，能扛短时离线积压
-#define ITEM_PER_BLOCK 8U
-#define DEVICE_DATA_RX_QUEUE_ITEM_SIZE 400U
+#define ITEM_PER_BLOCK 10U
+#define DEVICE_DATA_RX_QUEUE_ITEM_SIZE 444U
 #define LOG_DATA_QUEUE_ITEM_SIZE 12U
 #define RS485_REQUEST_QUEUE_ITEM_SIZE  16U
 #define RS485_RESPONSE_QUEUE_ITEM_SIZE 76U
@@ -55,13 +55,11 @@ typedef struct DeviceData_Rx_Data_t {
 } DeviceData_Rx_Data_t;
 
 /*Queue_DeviceData_Rx Item*/ 
-// 一个队列副本包含最多8条设备数据
+// 一个队列副本包含最多9条RS485数据和1条网关温度
 typedef struct DataBlock_t
 {
     DeviceData_Rx_Data_t data[ITEM_PER_BLOCK];
-    DeviceData_Rx_Data_t temp_data; // 网关自身温度数据，单独保存
     uint8_t data_count;  // 本块实际数据条数
-    uint8_t temperature_valid; // 网关温度数据是否有效
 } DeviceData_Rx_t;
 
 
@@ -120,8 +118,11 @@ typedef char RS485ResponseQueueItemSizeCheck[
     (sizeof(Modbus_Response_t) == RS485_RESPONSE_QUEUE_ITEM_SIZE) ? 1 : -1
 ];
 
-/* 将网关温度作为独立数据块非阻塞入队，队列满时允许丢弃该温度样本。 */
-uint8_t DeviceData_QueueTemperatureSample(
+/* 将单条RS485数据加入批次，满9条后由Pollin统一提交整个数据块。 */
+void DeviceData_QueueDeviceSample(const DeviceData_Rx_Data_t *sample);
+
+/* Edge只更新data[9]温度槽，不参与队列提交。 */
+void DeviceData_UpdateTemperatureSample(
     const DeviceData_Rx_Data_t *sample);
 
 /* 设备数据队列读取，timeout_tick使用FreeRTOS tick。 */

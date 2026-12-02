@@ -176,12 +176,11 @@ int json_fill_block(char *buf, int size,
     }
 
     count = blk->data_count;
-    if (count > ITEM_PER_BLOCK)
+    if (count > (ITEM_PER_BLOCK - 1U))
     {
-        count = ITEM_PER_BLOCK;
+        count = ITEM_PER_BLOCK - 1U;
     }
-    total_count = count +
-                  ((blk->temperature_valid != 0U) ? 1U : 0U);
+    total_count = count + 1U;
 
     writer.buffer = buf;
     writer.capacity = (size_t)size;
@@ -209,16 +208,13 @@ int json_fill_block(char *buf, int size,
         }
     }
 
-    if (blk->temperature_valid != 0U)
+    if (JSON_WriteItem(
+            &writer,
+            &blk->data[ITEM_PER_BLOCK - 1U],
+            (count == 0U)
+        ) == 0U)
     {
-        if (JSON_WriteItem(
-                &writer,
-                &blk->temp_data,
-                (count == 0U)
-            ) == 0U)
-        {
-            return 0;
-        }
+        return 0;
     }
 
     if (JSON_Write(&writer, "]}") == 0U)
@@ -248,7 +244,7 @@ uint8_t  Net_is_Ready()
         ((netif_is_up(&gnetif) != 0U) &&
          (netif_is_link_up(&gnetif) != 0U)) ? 1U : 0U;
 
-    g_app_debug.net_link_ready = ready;
+    APP_DEBUG_SET(net_link_ready, ready);
     return ready;
 }         
 
@@ -262,7 +258,7 @@ static uint8_t TCP_Client_Connect(int socket_fd)
     socklen_t error_length = sizeof(socket_error);
     int nonblocking = 1;
 
-    g_app_debug.net_connect_stage = 1U;
+    APP_DEBUG_SET(net_connect_stage, 1U);
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
     server_addr.sin_port = htons(TCP_SERVER_PORT);
@@ -270,29 +266,29 @@ static uint8_t TCP_Client_Connect(int socket_fd)
 
     if (lwip_ioctl(socket_fd, FIONBIO, &nonblocking) < 0)
     {
-        g_app_debug.net_last_errno = errno;
-        g_app_debug.net_connect_stage = 2U;
+        APP_DEBUG_SET(net_last_errno, errno);
+        APP_DEBUG_SET(net_connect_stage, 2U);
         return 0U;
     }
 
-    g_app_debug.net_connect_stage = 3U;
+    APP_DEBUG_SET(net_connect_stage, 3U);
     result = lwip_connect(
         socket_fd,
         (const struct sockaddr *)&server_addr,
         sizeof(server_addr)
     );
-    g_app_debug.net_connect_result = result;
-    g_app_debug.net_last_errno = errno;
+    APP_DEBUG_SET(net_connect_result, result);
+    APP_DEBUG_SET(net_last_errno, errno);
 
     if ((result < 0) && (errno != EINPROGRESS))
     {
-        g_app_debug.net_connect_stage = 4U;
+        APP_DEBUG_SET(net_connect_stage, 4U);
         return 0U;
     }
 
     if (result < 0)
     {
-        g_app_debug.net_connect_stage = 5U;
+        APP_DEBUG_SET(net_connect_stage, 5U);
         FD_ZERO(&write_set);
         FD_SET(socket_fd, &write_set);
         timeout.tv_sec = TCP_CONNECT_TIMEOUT_MS / 1000U;
@@ -306,15 +302,15 @@ static uint8_t TCP_Client_Connect(int socket_fd)
             NULL,
             &timeout
         );
-        g_app_debug.net_connect_select_result = result;
+        APP_DEBUG_SET(net_connect_select_result, result);
         if ((result <= 0) || (FD_ISSET(socket_fd, &write_set) == 0))
         {
-            g_app_debug.net_connect_stage = 6U;
-            g_app_debug.net_last_errno = errno;
+            APP_DEBUG_SET(net_connect_stage, 6U);
+            APP_DEBUG_SET(net_last_errno, errno);
             return 0U;
         }
 
-        g_app_debug.net_connect_stage = 7U;
+        APP_DEBUG_SET(net_connect_stage, 7U);
         result = lwip_getsockopt(
             socket_fd,
             SOL_SOCKET,
@@ -322,16 +318,16 @@ static uint8_t TCP_Client_Connect(int socket_fd)
             &socket_error,
             &error_length
         );
-        g_app_debug.net_connect_socket_error = socket_error;
+        APP_DEBUG_SET(net_connect_socket_error, socket_error);
         if ((result < 0) || (socket_error != 0))
         {
-            g_app_debug.net_connect_stage = 8U;
-            g_app_debug.net_last_errno = errno;
+            APP_DEBUG_SET(net_connect_stage, 8U);
+            APP_DEBUG_SET(net_last_errno, errno);
             return 0U;
         }
     }
 
-    g_app_debug.net_connect_stage = 9U;
+    APP_DEBUG_SET(net_connect_stage, 9U);
     return 1U;
 }
 
@@ -404,24 +400,24 @@ uint8_t TCP_Client_Send_Progress(const char *data, uint16_t length)
     socket_fd = lwip_socket(AF_INET, SOCK_STREAM, 0);
     if (socket_fd < 0)
     {
-        g_app_debug.net_last_errno = errno;
+        APP_DEBUG_SET(net_last_errno, errno);
         return 0U;
     }
 
-    g_app_debug.net_connect_attempts++;
+    APP_DEBUG_ADD(net_connect_attempts, 1U);
     if (TCP_Client_Connect(socket_fd) != 0U)
     {
         send_ok = TCP_Client_Send_Data(socket_fd, data, length);
         if (send_ok == 0U)
         {
-            g_app_debug.net_send_failures++;
-            g_app_debug.net_last_errno = errno;
+            APP_DEBUG_ADD(net_send_failures, 1U);
+            APP_DEBUG_SET(net_last_errno, errno);
         }
     }
     else
     {
-        g_app_debug.net_connect_failures++;
-        g_app_debug.net_last_errno = errno;
+        APP_DEBUG_ADD(net_connect_failures, 1U);
+        APP_DEBUG_SET(net_last_errno, errno);
     }
 
     (void)lwip_shutdown(socket_fd, SHUT_RDWR);
@@ -460,8 +456,8 @@ void Task_Net_Run(void *argument)
 
             block_pending = 1U;
             json_len = 0;
-            g_app_debug.net_block_pending = 1U;
-            g_app_debug.net_json_len = 0U;
+            APP_DEBUG_SET(net_block_pending, 1U);
+            APP_DEBUG_SET(net_json_len, 0U);
         }
 
         if (json_len <= 0)
@@ -478,7 +474,7 @@ void Task_Net_Run(void *argument)
                 osDelay(TCP_RETRY_DELAY_MS);
                 continue;
             }
-            g_app_debug.net_json_len = (uint32_t)json_len;
+            APP_DEBUG_SET(net_json_len, (uint32_t)json_len);
         }
 
         if (TCP_Client_Send_Progress(json_buf, (uint16_t)json_len) == 0U)
@@ -489,11 +485,11 @@ void Task_Net_Run(void *argument)
         }
 
         s_seq++;
-        g_app_debug.net_send_success++;
-        g_app_debug.net_seq = s_seq;
+        APP_DEBUG_ADD(net_send_success, 1U);
+        APP_DEBUG_SET(net_seq, s_seq);
         block_pending = 0U;
         json_len = 0;
-        g_app_debug.net_block_pending = 0U;
-        g_app_debug.net_json_len = 0U;
+        APP_DEBUG_SET(net_block_pending, 0U);
+        APP_DEBUG_SET(net_json_len, 0U);
     }
 }
