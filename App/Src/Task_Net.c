@@ -26,6 +26,8 @@ extern struct netif gnetif;
 /*---------------------------------------------------------JSON序列化化------------------------------------------------------------- */
 
 static uint32_t s_seq = 0;
+static int TCP_Client_SocketFd = -1;
+static uint8_t TCP_Client_Connected = 0U;
 
 /*平时阻塞,等待队列,如果超时(6s,使用任务软件计时器)则主动读取队列.*/
 
@@ -232,7 +234,7 @@ int json_fill_block(char *buf, int size,
 /* TCP_Client初始化函数 */
 uint8_t TCP_Client_Init()
 {
-    /*短连接不保存Socket，只确认LwIP队列接口可用。 */
+    /* 只确认LwIP队列接口和netif可用，首次发送时再建立持久连接。 */
     return ((Queue_DeviceData_RxHandle != NULL) &&
             (gnetif.name[0] != 0U)) ? 1U : 0U;
 }
@@ -331,6 +333,64 @@ static uint8_t TCP_Client_Connect(int socket_fd)
     return 1U;
 }
 
+/* 关闭当前持久连接，统一清理socket状态。 */
+static void TCP_Client_CloseConnection(void)
+{
+    if (TCP_Client_SocketFd >= 0)
+    {
+        (void)lwip_close(TCP_Client_SocketFd);
+        TCP_Client_SocketFd = -1;
+    }
+    TCP_Client_Connected = 0U;
+}
+
+/* 保证持久连接可用，连接失败时保留断开状态等待下一轮重试。 */
+static uint8_t TCP_Client_EnsureConnected(void)
+{
+    int no_delay = 1;
+
+    if (Net_is_Ready() == 0U)
+    {
+        TCP_Client_CloseConnection();
+        return 0U;
+    }
+
+    if ((TCP_Client_SocketFd >= 0) &&
+        (TCP_Client_Connected != 0U))
+    {
+        return 1U;
+    }
+
+    TCP_Client_CloseConnection();
+    APP_DEBUG_ADD(net_connect_attempts, 1U);
+
+    TCP_Client_SocketFd = lwip_socket(AF_INET, SOCK_STREAM, 0);
+    if (TCP_Client_SocketFd < 0)
+    {
+        APP_DEBUG_ADD(net_connect_failures, 1U);
+        APP_DEBUG_SET(net_last_errno, errno);
+        return 0U;
+    }
+
+    if (TCP_Client_Connect(TCP_Client_SocketFd) == 0U)
+    {
+        APP_DEBUG_ADD(net_connect_failures, 1U);
+        APP_DEBUG_SET(net_last_errno, errno);
+        TCP_Client_CloseConnection();
+        return 0U;
+    }
+
+    (void)lwip_setsockopt(
+        TCP_Client_SocketFd,
+        IPPROTO_TCP,
+        TCP_NODELAY,
+        &no_delay,
+        sizeof(no_delay));
+
+    TCP_Client_Connected = 1U;
+    return 1U;
+}
+
 static uint8_t TCP_Client_Send_Data(
     int socket_fd,
     const char *data,
@@ -386,44 +446,31 @@ static uint8_t TCP_Client_Send_Data(
     return 1U;
 }
 
-/* TCP_Client 发送的整个流程 */
-uint8_t TCP_Client_Send_Progress(const char *data, uint16_t length)
+/* 在持久连接上发送一帧JSON，失败时关闭连接等待重连。 */
+uint8_t TCP_Client_Send_Frame(const char *data, uint16_t length)
 {
-    uint8_t send_ok = 0;
-    int socket_fd;
-
-    if ((data == NULL) || (length == 0U) || (Net_is_Ready() == 0U))
+    if ((data == NULL) || (length == 0U))
     {
         return 0U;
     }
 
-    socket_fd = lwip_socket(AF_INET, SOCK_STREAM, 0);
-    if (socket_fd < 0)
+    if (TCP_Client_EnsureConnected() == 0U)
     {
-        APP_DEBUG_SET(net_last_errno, errno);
         return 0U;
     }
 
-    APP_DEBUG_ADD(net_connect_attempts, 1U);
-    if (TCP_Client_Connect(socket_fd) != 0U)
+    if (TCP_Client_Send_Data(
+            TCP_Client_SocketFd,
+            data,
+            length) == 0U)
     {
-        send_ok = TCP_Client_Send_Data(socket_fd, data, length);
-        if (send_ok == 0U)
-        {
-            APP_DEBUG_ADD(net_send_failures, 1U);
-            APP_DEBUG_SET(net_last_errno, errno);
-        }
-    }
-    else
-    {
-        APP_DEBUG_ADD(net_connect_failures, 1U);
+        APP_DEBUG_ADD(net_send_failures, 1U);
         APP_DEBUG_SET(net_last_errno, errno);
+        TCP_Client_CloseConnection();
+        return 0U;
     }
 
-    (void)lwip_shutdown(socket_fd, SHUT_RDWR);
-    (void)lwip_close(socket_fd);
-
-    return send_ok;//成功为1.失败为0
+    return 1U;
 }
 
 /*---------------------------------------------------------Task_Net_Run------------------------------------------------------------- */
@@ -446,6 +493,7 @@ void Task_Net_Run(void *argument)
     {
         if (block_pending == 0U)
         {
+            APP_DEBUG_SET(net_stage, 1U);
             if (DeviceData_QueueGet(
                 &blk,
                 osWaitForever
@@ -456,12 +504,14 @@ void Task_Net_Run(void *argument)
 
             block_pending = 1U;
             json_len = 0;
+            APP_DEBUG_SET(net_stage, 2U);
             APP_DEBUG_SET(net_block_pending, 1U);
             APP_DEBUG_SET(net_json_len, 0U);
         }
 
         if (json_len <= 0)
         {
+            APP_DEBUG_SET(net_stage, 3U);
             json_len = json_fill_block(
                 json_buf,
                 sizeof(json_buf),
@@ -474,12 +524,21 @@ void Task_Net_Run(void *argument)
                 osDelay(TCP_RETRY_DELAY_MS);
                 continue;
             }
+
+            /* 持久TCP使用换行分隔每条JSON，避免多帧粘连。 */
+            if (json_len < ((int)sizeof(json_buf) - 1))
+            {
+                json_buf[json_len] = '\n';
+                json_len++;
+                json_buf[json_len] = '\0';
+            }
             APP_DEBUG_SET(net_json_len, (uint32_t)json_len);
         }
 
-        if (TCP_Client_Send_Progress(json_buf, (uint16_t)json_len) == 0U)
+        APP_DEBUG_SET(net_stage, 4U);
+        if (TCP_Client_Send_Frame(json_buf, (uint16_t)json_len) == 0U)
         {
-            /* 发送失败时保留当前JSON原地重试，保持数据和seq顺序。 */
+            /* 发送失败时关闭持久连接，保留当前JSON等待重连。 */
             osDelay(TCP_RETRY_DELAY_MS);
             continue;
         }
@@ -491,5 +550,6 @@ void Task_Net_Run(void *argument)
         json_len = 0;
         APP_DEBUG_SET(net_block_pending, 0U);
         APP_DEBUG_SET(net_json_len, 0U);
+        APP_DEBUG_SET(net_stage, 5U);
     }
 }

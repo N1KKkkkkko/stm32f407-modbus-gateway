@@ -50,8 +50,10 @@ typedef struct
     volatile uint32_t rs485_tx_frames;
     volatile uint32_t rs485_tx_bytes;
     volatile uint32_t rs485_ring_overflow;
+
     volatile uint32_t adc_sample_ready;
     volatile uint32_t adc_error_count;
+    
     volatile uint32_t net_waiting_queue;
     volatile uint32_t net_link_ready;
     volatile uint32_t net_block_pending;
@@ -66,6 +68,10 @@ typedef struct
     volatile uint32_t net_send_success;
     volatile uint32_t net_seq;
     volatile int32_t net_last_errno;
+
+    volatile uint32_t pollin_stage;
+    volatile uint32_t rs485_stage;
+    volatile uint32_t net_stage;
 } AppDebug_t;
 
 extern volatile AppDebug_t g_app_debug;

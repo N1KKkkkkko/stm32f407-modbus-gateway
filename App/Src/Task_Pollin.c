@@ -120,6 +120,7 @@ static RS485_Status_t RS485_PollDeviceOnce(
         .write_value = 0U
     };
 
+    APP_DEBUG_SET(pollin_stage, 3U);
     if (Modbus_RequestQueuePut(&request) == 0U)
     {
         response->status = RS485_STATUS_ERROR;
@@ -128,6 +129,7 @@ static RS485_Status_t RS485_PollDeviceOnce(
         return RS485_STATUS_ERROR;
     }
 
+    APP_DEBUG_SET(pollin_stage, 4U);
     if (Modbus_ResponseQueueGet(response) == 0U)
     {
         response->status = RS485_STATUS_ERROR;
@@ -306,11 +308,13 @@ void Task_Pollin_Run(void *argument)
 
     for (;;)
     {
+        APP_DEBUG_SET(pollin_stage, 1U);
         start_tick = osKernelGetTickCount();
         device_index = RS485_FindDueDevice(start_tick);
 
         if (device_index < 0)
         {
+            APP_DEBUG_SET(pollin_stage, 2U);
             osDelay(RS485_POLL_IDLE_DELAY_MS);
             continue;
         }
@@ -354,6 +358,7 @@ void Task_Pollin_Run(void *argument)
                 &response,
                 &device_state->device_runtime
             );
+            APP_DEBUG_SET(pollin_stage, 5U);
 
             device_state->function_index++;
             if (device_state->function_index >=

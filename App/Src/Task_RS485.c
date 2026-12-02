@@ -193,6 +193,7 @@ void Task_RS485_Run(void *argument)
 
     for (;;)
     {
+        APP_DEBUG_SET(rs485_stage, 1U);
         /*
          * Task_Pollin -> Queue_Modbus_Request -> Task_RS485.平时阻塞等待Pollin请求(Queue_Modbus_Request消息队列)
          */
@@ -200,12 +201,14 @@ void Task_RS485_Run(void *argument)
         {
             continue;
         }
+        APP_DEBUG_SET(rs485_stage, 2U);
 
         /* 接到请求 */
         response = (Modbus_Response_t){
             .status = RS485_STATUS_ERROR
         };
 
+        APP_DEBUG_SET(rs485_stage, 3U);
         if (RS485_PortRecover() == 0U)      //启动DMA失败
         {
             RS485_SetResponseError(
@@ -215,6 +218,7 @@ void Task_RS485_Run(void *argument)
         }
         else                                //启动成功
         {
+            APP_DEBUG_SET(rs485_stage, 4U);
             /* RS485总线唯一执行者统一保证相邻Modbus帧的最小静默时间。 */
             if (RS485_has_last_frame != 0U)
             {
@@ -228,10 +232,12 @@ void Task_RS485_Run(void *argument)
                 }
             }
 
+            APP_DEBUG_SET(rs485_stage, 5U);
             RS485_ExecuteRequest(
                 &request,
                 &response
             );
+            APP_DEBUG_SET(rs485_stage, 6U);
             RS485_last_finish_tick = osKernelGetTickCount();
             RS485_has_last_frame = 1U;
         }
@@ -240,6 +246,7 @@ void Task_RS485_Run(void *argument)
          * Task_RS485 -> Queue_Modbus_Respond -> Task_Pollin.
          * osMessageQueuePut copies the complete response into queue storage.
          */
+        APP_DEBUG_SET(rs485_stage, 7U);
         (void)Modbus_ResponseQueuePut(&response);
     }
 }
