@@ -8,26 +8,38 @@
 #include "app_tasks.h"
 #include "app_message.h"
 #include "lwip.h"
-#include "lwip/errno.h"
-#include "lwip/inet.h"
-#include "lwip/sockets.h"
+#include "lwip/apps/mqtt.h"
+#include "lwip/tcpip.h"
 
 #define JSON_PROTO_VER        1         //JSON协议版本
 #define JSON_GW_ID            1         //网关ID
 #define JSON_BUF_SIZE         2048      //JSON缓冲区大小(看情况可改)
-#define TCP_SERVER_IP         "192.168.100.10" //服务器IP，按现场配置修改
-#define TCP_SERVER_PORT       8888      //服务器TCP端口
-#define TCP_CONNECT_TIMEOUT_MS 3000U    //短连接建立超时
-#define TCP_SEND_TIMEOUT_MS   3000U     //JSON发送超时
-#define TCP_RETRY_DELAY_MS    1000U     //网络失败后的重试间隔
+#define MQTT_BROKER_IP0       192U
+#define MQTT_BROKER_IP1       168U
+#define MQTT_BROKER_IP2       100U
+#define MQTT_BROKER_IP3       10U
+#define MQTT_BROKER_PORT      1883U
+#define MQTT_CLIENT_ID        "stm32f407-gateway-001"
+#define MQTT_GATEWAY_ROOT     "gateway/001"
+#define MQTT_STATUS_TOPIC     MQTT_GATEWAY_ROOT "/status"
+#define MQTT_KEEPALIVE_SECONDS 30U
+#define MQTT_CONNECT_TIMEOUT_MS 10000U
+#define MQTT_PUBLISH_TIMEOUT_MS 5000U
+#define MQTT_RETRY_DELAY_MS   1000U
+#define MQTT_TOPIC_SIZE       96U
+#define MQTT_PUBLISH_QOS      1U
 
 extern struct netif gnetif;
 
 /*---------------------------------------------------------JSON序列化化------------------------------------------------------------- */
 
 static uint32_t s_seq = 0;
-static int TCP_Client_SocketFd = -1;
-static uint8_t TCP_Client_Connected = 0U;
+static mqtt_client_t *s_mqtt_client = NULL;
+static osSemaphoreId_t s_mqtt_connect_sem = NULL;
+static osSemaphoreId_t s_mqtt_publish_sem = NULL;
+static volatile uint8_t s_mqtt_connected = 0U;
+static volatile uint8_t s_mqtt_connecting = 0U;
+static volatile err_t s_mqtt_publish_result = ERR_OK;
 
 /*平时阻塞,等待队列,如果超时(6s,使用任务软件计时器)则主动读取队列.*/
 
@@ -230,17 +242,50 @@ int json_fill_block(char *buf, int size,
 
 
 
-/*---------------------------------------------------------TCP Client------------------------------------------------------------- */
-/* TCP_Client初始化函数 */
-uint8_t TCP_Client_Init()
+/*---------------------------------------------------------MQTT Client------------------------------------------------------------- */
+static const struct mqtt_connect_client_info_t s_mqtt_client_info =
 {
-    /* 只确认LwIP队列接口和netif可用，首次发送时再建立持久连接。 */
-    return ((Queue_DeviceData_RxHandle != NULL) &&
-            (gnetif.name[0] != 0U)) ? 1U : 0U;
+    .client_id = MQTT_CLIENT_ID,
+    .client_user = NULL,
+    .client_pass = NULL,
+    .keep_alive = MQTT_KEEPALIVE_SECONDS,
+    .will_topic = MQTT_STATUS_TOPIC,
+    .will_msg = "offline",
+    .will_qos = MQTT_PUBLISH_QOS,
+    .will_retain = 1U
+};
+
+/* MQTT连接回调运行在TCP/IP线程，只更新状态并释放信号量。 */
+static void MQTT_ConnectionCallback(
+    mqtt_client_t *client,
+    void *arg,
+    mqtt_connection_status_t status)
+{
+    (void)client;
+    (void)arg;
+
+    s_mqtt_connected =
+        (status == MQTT_CONNECT_ACCEPTED) ? 1U : 0U;
+    s_mqtt_connecting = 0U;
+    if (s_mqtt_connect_sem != NULL)
+    {
+        (void)osSemaphoreRelease(s_mqtt_connect_sem);
+    }
 }
 
-/* TCP_Client 网络就绪函数 */
-uint8_t  Net_is_Ready()
+/* QoS1发布完成后记录结果，唤醒Task_Net。 */
+static void MQTT_PublishCallback(void *arg, err_t err)
+{
+    (void)arg;
+    s_mqtt_publish_result = err;
+    if (s_mqtt_publish_sem != NULL)
+    {
+        (void)osSemaphoreRelease(s_mqtt_publish_sem);
+    }
+}
+
+/* 网络层是否具备建立MQTT连接的条件。 */
+uint8_t Net_is_Ready(void)
 {
     uint8_t ready =
         ((netif_is_up(&gnetif) != 0U) &&
@@ -248,225 +293,273 @@ uint8_t  Net_is_Ready()
 
     APP_DEBUG_SET(net_link_ready, ready);
     return ready;
-}         
+}
 
-static uint8_t TCP_Client_Connect(int socket_fd)
+/* 创建MQTT客户端和内部同步信号量。 */
+static uint8_t MQTT_ClientInit(void)
 {
-    struct sockaddr_in server_addr;
-    fd_set write_set;
-    struct timeval timeout;
-    int result;
-    int socket_error = 0;
-    socklen_t error_length = sizeof(socket_error);
-    int nonblocking = 1;
-
-    APP_DEBUG_SET(net_connect_stage, 1U);
-    memset(&server_addr, 0, sizeof(server_addr));
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(TCP_SERVER_PORT);
-    server_addr.sin_addr.s_addr = inet_addr(TCP_SERVER_IP);
-
-    if (lwip_ioctl(socket_fd, FIONBIO, &nonblocking) < 0)
+    if ((Queue_DeviceData_RxHandle == NULL) ||
+        (gnetif.name[0] == 0U))
     {
-        APP_DEBUG_SET(net_last_errno, errno);
-        APP_DEBUG_SET(net_connect_stage, 2U);
         return 0U;
     }
 
+    if (s_mqtt_connect_sem == NULL)
+    {
+        s_mqtt_connect_sem = osSemaphoreNew(1U, 0U, NULL);
+    }
+    if (s_mqtt_publish_sem == NULL)
+    {
+        s_mqtt_publish_sem = osSemaphoreNew(1U, 0U, NULL);
+    }
+    if ((s_mqtt_connect_sem == NULL) ||
+        (s_mqtt_publish_sem == NULL))
+    {
+        return 0U;
+    }
+
+    if (s_mqtt_client == NULL)
+    {
+        LOCK_TCPIP_CORE();
+        s_mqtt_client = mqtt_client_new();
+        UNLOCK_TCPIP_CORE();
+    }
+
+    return (s_mqtt_client != NULL) ? 1U : 0U;
+}
+
+/* 主动断开MQTT连接并清理连接状态。 */
+static void MQTT_ClientClose(void)
+{
+    if (s_mqtt_client != NULL)
+    {
+        LOCK_TCPIP_CORE();
+        mqtt_disconnect(s_mqtt_client);
+        UNLOCK_TCPIP_CORE();
+    }
+    s_mqtt_connected = 0U;
+    s_mqtt_connecting = 0U;
+}
+
+/* 建立或恢复MQTT连接。 */
+static uint8_t MQTT_ClientEnsureConnected(void)
+{
+    ip_addr_t broker_addr;
+    err_t err;
+
+    if (Net_is_Ready() == 0U)
+    {
+        if ((s_mqtt_connected != 0U) ||
+            (s_mqtt_connecting != 0U))
+        {
+            MQTT_ClientClose();
+        }
+        return 0U;
+    }
+
+    if (s_mqtt_connected != 0U)
+    {
+        return 1U;
+    }
+    if (s_mqtt_connecting != 0U)
+    {
+        return 0U;
+    }
+
+    while (osSemaphoreAcquire(s_mqtt_connect_sem, 0U) == osOK)
+    {
+    }
+
+    IP_ADDR4(
+        &broker_addr,
+        MQTT_BROKER_IP0,
+        MQTT_BROKER_IP1,
+        MQTT_BROKER_IP2,
+        MQTT_BROKER_IP3);
+
+    s_mqtt_connecting = 1U;
+    APP_DEBUG_ADD(net_connect_attempts, 1U);
     APP_DEBUG_SET(net_connect_stage, 3U);
-    result = lwip_connect(
-        socket_fd,
-        (const struct sockaddr *)&server_addr,
-        sizeof(server_addr)
-    );
-    APP_DEBUG_SET(net_connect_result, result);
-    APP_DEBUG_SET(net_last_errno, errno);
 
-    if ((result < 0) && (errno != EINPROGRESS))
+    LOCK_TCPIP_CORE();
+    err = mqtt_client_connect(
+        s_mqtt_client,
+        &broker_addr,
+        MQTT_BROKER_PORT,
+        MQTT_ConnectionCallback,
+        NULL,
+        &s_mqtt_client_info);
+    UNLOCK_TCPIP_CORE();
+
+    APP_DEBUG_SET(net_connect_result, err);
+    if (err != ERR_OK)
     {
-        APP_DEBUG_SET(net_connect_stage, 4U);
+        s_mqtt_connecting = 0U;
+        APP_DEBUG_ADD(net_connect_failures, 1U);
+        APP_DEBUG_SET(net_last_errno, err);
         return 0U;
     }
 
-    if (result < 0)
+    if (osSemaphoreAcquire(
+            s_mqtt_connect_sem,
+            pdMS_TO_TICKS(MQTT_CONNECT_TIMEOUT_MS)) != osOK)
     {
-        APP_DEBUG_SET(net_connect_stage, 5U);
-        FD_ZERO(&write_set);
-        FD_SET(socket_fd, &write_set);
-        timeout.tv_sec = TCP_CONNECT_TIMEOUT_MS / 1000U;
-        timeout.tv_usec =
-            (TCP_CONNECT_TIMEOUT_MS % 1000U) * 1000U;
+        APP_DEBUG_ADD(net_connect_failures, 1U);
+        MQTT_ClientClose();
+        return 0U;
+    }
 
-        result = lwip_select(
-            socket_fd + 1,
-            NULL,
-            &write_set,
-            NULL,
-            &timeout
-        );
-        APP_DEBUG_SET(net_connect_select_result, result);
-        if ((result <= 0) || (FD_ISSET(socket_fd, &write_set) == 0))
-        {
-            APP_DEBUG_SET(net_connect_stage, 6U);
-            APP_DEBUG_SET(net_last_errno, errno);
-            return 0U;
-        }
-
-        APP_DEBUG_SET(net_connect_stage, 7U);
-        result = lwip_getsockopt(
-            socket_fd,
-            SOL_SOCKET,
-            SO_ERROR,
-            &socket_error,
-            &error_length
-        );
-        APP_DEBUG_SET(net_connect_socket_error, socket_error);
-        if ((result < 0) || (socket_error != 0))
-        {
-            APP_DEBUG_SET(net_connect_stage, 8U);
-            APP_DEBUG_SET(net_last_errno, errno);
-            return 0U;
-        }
+    if (s_mqtt_connected == 0U)
+    {
+        APP_DEBUG_ADD(net_connect_failures, 1U);
+        return 0U;
     }
 
     APP_DEBUG_SET(net_connect_stage, 9U);
     return 1U;
 }
 
-/* 关闭当前持久连接，统一清理socket状态。 */
-static void TCP_Client_CloseConnection(void)
+/* 构建与设备类型匹配的MQTT主题。 */
+static uint8_t MQTT_BuildTopic(
+    char *topic,
+    size_t topic_size,
+    const DeviceData_Rx_Data_t *item)
 {
-    if (TCP_Client_SocketFd >= 0)
+    int length;
+
+    if ((topic == NULL) || (item == NULL))
     {
-        (void)lwip_close(TCP_Client_SocketFd);
-        TCP_Client_SocketFd = -1;
+        return 0U;
     }
-    TCP_Client_Connected = 0U;
+
+    if (item->dev_type == DEV_TYPE_ACREL_METER)
+    {
+        length = snprintf(
+            topic,
+            topic_size,
+            "%s/acrel/%03u/measure",
+            MQTT_GATEWAY_ROOT,
+            (unsigned int)item->dev_id);
+    }
+    else if (item->dev_type == DEV_TYPE_GATEWAY_SELF)
+    {
+        length = snprintf(
+            topic,
+            topic_size,
+            "%s/temp",
+            MQTT_GATEWAY_ROOT);
+    }
+    else
+    {
+        length = snprintf(
+            topic,
+            topic_size,
+            "%s/device/%03u/measure",
+            MQTT_GATEWAY_ROOT,
+            (unsigned int)item->dev_id);
+    }
+
+    return ((length > 0) &&
+            ((size_t)length < topic_size)) ? 1U : 0U;
 }
 
-/* 保证持久连接可用，连接失败时保留断开状态等待下一轮重试。 */
-static uint8_t TCP_Client_EnsureConnected(void)
+/* 为单条设备数据生成独立JSON消息。 */
+static int JSON_FillSingleItem(
+    char *buf,
+    int size,
+    const DeviceData_Rx_Data_t *item,
+    uint32_t seq)
 {
-    int no_delay = 1;
+    JSON_Writer_t writer;
 
-    if (Net_is_Ready() == 0U)
+    if ((buf == NULL) || (item == NULL) || (size <= 0))
     {
-        TCP_Client_CloseConnection();
-        return 0U;
+        return 0;
     }
 
-    if ((TCP_Client_SocketFd >= 0) &&
-        (TCP_Client_Connected != 0U))
+    writer.buffer = buf;
+    writer.capacity = (size_t)size;
+    writer.used = 0U;
+    writer.ok = 1U;
+
+    if (JSON_Write(
+            &writer,
+            "{\"p\":%u,\"gw\":%u,\"seq\":%lu,\"ts\":%lu,\"cnt\":1,\"items\":[",
+            (unsigned int)JSON_PROTO_VER,
+            (unsigned int)JSON_GW_ID,
+            (unsigned long)seq,
+            (unsigned long)TimeStamp) == 0U)
     {
-        return 1U;
+        return 0;
+    }
+    if (JSON_WriteItem(&writer, item, 1U) == 0U)
+    {
+        return 0;
+    }
+    if (JSON_Write(&writer, "]}") == 0U)
+    {
+        return 0;
     }
 
-    TCP_Client_CloseConnection();
-    APP_DEBUG_ADD(net_connect_attempts, 1U);
-
-    TCP_Client_SocketFd = lwip_socket(AF_INET, SOCK_STREAM, 0);
-    if (TCP_Client_SocketFd < 0)
-    {
-        APP_DEBUG_ADD(net_connect_failures, 1U);
-        APP_DEBUG_SET(net_last_errno, errno);
-        return 0U;
-    }
-
-    if (TCP_Client_Connect(TCP_Client_SocketFd) == 0U)
-    {
-        APP_DEBUG_ADD(net_connect_failures, 1U);
-        APP_DEBUG_SET(net_last_errno, errno);
-        TCP_Client_CloseConnection();
-        return 0U;
-    }
-
-    (void)lwip_setsockopt(
-        TCP_Client_SocketFd,
-        IPPROTO_TCP,
-        TCP_NODELAY,
-        &no_delay,
-        sizeof(no_delay));
-
-    TCP_Client_Connected = 1U;
-    return 1U;
+    return (int)writer.used;
 }
 
-static uint8_t TCP_Client_Send_Data(
-    int socket_fd,
-    const char *data,
-    uint16_t length)
+/* 使用QoS1发布一条消息，并等待PUBACK。 */
+static uint8_t MQTT_PublishMessage(
+    const char *topic,
+    const char *payload,
+    uint16_t payload_length)
 {
-    uint16_t sent = 0U;
-    fd_set write_set;
-    struct timeval timeout;
-    int result;
-    int send_result;
+    err_t err;
 
-    while (sent < length)
-    {
-        FD_ZERO(&write_set);
-        FD_SET(socket_fd, &write_set);
-        timeout.tv_sec = TCP_SEND_TIMEOUT_MS / 1000U;
-        timeout.tv_usec =
-            (TCP_SEND_TIMEOUT_MS % 1000U) * 1000U;
-
-        result = lwip_select(
-            socket_fd + 1,
-            NULL,
-            &write_set,
-            NULL,
-            &timeout
-        );
-        if ((result <= 0) || (FD_ISSET(socket_fd, &write_set) == 0))
-        {
-            return 0U;
-        }
-
-        send_result = lwip_send(
-            socket_fd,
-            &data[sent],
-            (size_t)(length - sent),
-            0
-        );
-        if (send_result > 0)
-        {
-            sent = (uint16_t)(sent + (uint16_t)send_result);
-        }
-        else if ((send_result < 0) &&
-                 ((errno == EWOULDBLOCK) || (errno == EAGAIN)))
-        {
-            continue;
-        }
-        else
-        {
-            return 0U;
-        }
-    }
-
-    return 1U;
-}
-
-/* 在持久连接上发送一帧JSON，失败时关闭连接等待重连。 */
-uint8_t TCP_Client_Send_Frame(const char *data, uint16_t length)
-{
-    if ((data == NULL) || (length == 0U))
+    if ((topic == NULL) || (payload == NULL) ||
+        (payload_length == 0U) ||
+        (MQTT_ClientEnsureConnected() == 0U))
     {
         return 0U;
     }
 
-    if (TCP_Client_EnsureConnected() == 0U)
+    while (osSemaphoreAcquire(s_mqtt_publish_sem, 0U) == osOK)
     {
-        return 0U;
     }
+    s_mqtt_publish_result = ERR_INPROGRESS;
 
-    if (TCP_Client_Send_Data(
-            TCP_Client_SocketFd,
-            data,
-            length) == 0U)
+    LOCK_TCPIP_CORE();
+    err = mqtt_publish(
+        s_mqtt_client,
+        topic,
+        payload,
+        payload_length,
+        MQTT_PUBLISH_QOS,
+        0U,
+        MQTT_PublishCallback,
+        NULL);
+    UNLOCK_TCPIP_CORE();
+
+    if (err != ERR_OK)
     {
         APP_DEBUG_ADD(net_send_failures, 1U);
-        APP_DEBUG_SET(net_last_errno, errno);
-        TCP_Client_CloseConnection();
+        APP_DEBUG_SET(net_last_errno, err);
+        if (err == ERR_CONN)
+        {
+            MQTT_ClientClose();
+        }
+        return 0U;
+    }
+
+    if (osSemaphoreAcquire(
+            s_mqtt_publish_sem,
+            pdMS_TO_TICKS(MQTT_PUBLISH_TIMEOUT_MS)) != osOK)
+    {
+        APP_DEBUG_ADD(net_send_failures, 1U);
+        MQTT_ClientClose();
+        return 0U;
+    }
+
+    if (s_mqtt_publish_result != ERR_OK)
+    {
+        APP_DEBUG_ADD(net_send_failures, 1U);
+        APP_DEBUG_SET(net_last_errno, s_mqtt_publish_result);
         return 0U;
     }
 
@@ -477,14 +570,18 @@ uint8_t TCP_Client_Send_Frame(const char *data, uint16_t length)
 void Task_Net_Run(void *argument)
 {
     static DeviceData_Rx_t blk;
+    static char topic[MQTT_TOPIC_SIZE];
     static char json_buf[JSON_BUF_SIZE];
-    static int json_len = 0;
     static uint8_t block_pending;
+    static uint8_t publish_index;
+    const DeviceData_Rx_Data_t *item;
+    uint8_t item_count;
+    int json_len;
 
     (void)argument;
 
-    /* 等待DefaultTask完成MX_LWIP_Init。 */
-    while (TCP_Client_Init() == 0U)
+    /* 等待DefaultTask完成MX_LWIP_Init和MQTT客户端创建。 */
+    while (MQTT_ClientInit() == 0U)
     {
         osDelay(500U);
     }
@@ -503,53 +600,69 @@ void Task_Net_Run(void *argument)
             }
 
             block_pending = 1U;
-            json_len = 0;
+            publish_index = 0U;
             APP_DEBUG_SET(net_stage, 2U);
             APP_DEBUG_SET(net_block_pending, 1U);
             APP_DEBUG_SET(net_json_len, 0U);
         }
 
-        if (json_len <= 0)
+        item_count = blk.data_count;
+        if (item_count > (ITEM_PER_BLOCK - 1U))
         {
-            APP_DEBUG_SET(net_stage, 3U);
-            json_len = json_fill_block(
-                json_buf,
-                sizeof(json_buf),
-                &blk,
-                s_seq
-            );
-            if (json_len <= 0)
-            {
-                /* 保留当前数据块并重试，不能静默丢弃。 */
-                osDelay(TCP_RETRY_DELAY_MS);
-                continue;
-            }
-
-            /* 持久TCP使用换行分隔每条JSON，避免多帧粘连。 */
-            if (json_len < ((int)sizeof(json_buf) - 1))
-            {
-                json_buf[json_len] = '\n';
-                json_len++;
-                json_buf[json_len] = '\0';
-            }
-            APP_DEBUG_SET(net_json_len, (uint32_t)json_len);
+            item_count = ITEM_PER_BLOCK - 1U;
         }
 
-        APP_DEBUG_SET(net_stage, 4U);
-        if (TCP_Client_Send_Frame(json_buf, (uint16_t)json_len) == 0U)
+        /* data[0..8]逐条发布，data[9]作为温度最后发布。 */
+        if (publish_index < item_count)
         {
-            /* 发送失败时关闭持久连接，保留当前JSON等待重连。 */
-            osDelay(TCP_RETRY_DELAY_MS);
+            item = &blk.data[publish_index];
+        }
+        else
+        {
+            item = &blk.data[ITEM_PER_BLOCK - 1U];
+        }
+
+        if (MQTT_BuildTopic(topic, sizeof(topic), item) == 0U)
+        {
+            osDelay(MQTT_RETRY_DELAY_MS);
+            continue;
+        }
+
+        APP_DEBUG_SET(net_stage, 3U);
+        json_len = JSON_FillSingleItem(
+            json_buf,
+            sizeof(json_buf),
+            item,
+            s_seq);
+        if (json_len <= 0)
+        {
+            osDelay(MQTT_RETRY_DELAY_MS);
+            continue;
+        }
+        APP_DEBUG_SET(net_json_len, (uint32_t)json_len);
+
+        APP_DEBUG_SET(net_stage, 4U);
+        if (MQTT_PublishMessage(
+                topic,
+                json_buf,
+                (uint16_t)json_len) == 0U)
+        {
+            /* 保留当前发布位置，重连后继续发送，不重复已成功的数据。 */
+            osDelay(MQTT_RETRY_DELAY_MS);
             continue;
         }
 
         s_seq++;
         APP_DEBUG_ADD(net_send_success, 1U);
         APP_DEBUG_SET(net_seq, s_seq);
-        block_pending = 0U;
-        json_len = 0;
-        APP_DEBUG_SET(net_block_pending, 0U);
-        APP_DEBUG_SET(net_json_len, 0U);
         APP_DEBUG_SET(net_stage, 5U);
+
+        publish_index++;
+        if (publish_index >= (uint8_t)(item_count + 1U))
+        {
+            block_pending = 0U;
+            APP_DEBUG_SET(net_block_pending, 0U);
+            APP_DEBUG_SET(net_json_len, 0U);
+        }
     }
 }

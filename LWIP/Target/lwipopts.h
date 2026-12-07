@@ -109,7 +109,11 @@
 #define CHECKSUM_CHECK_ICMP6 0
 /*-----------------------------------------------------------------------------*/
 /* USER CODE BEGIN 1 */
-
+/* MQTT需要容纳主题和单条设备JSON，同时扩展lwIP内存池。 */
+#define MEM_SIZE                      8192
+#define MQTT_OUTPUT_RINGBUF_SIZE      2048
+#define MQTT_VAR_HEADER_BUFFER_LEN     256
+#define MQTT_REQ_MAX_IN_FLIGHT           4
 /* USER CODE END 1 */
 
 #ifdef __cplusplus
