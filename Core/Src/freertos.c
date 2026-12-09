@@ -60,7 +60,7 @@ const osThreadAttr_t defaultTask_attributes = {
 };
 /* Definitions for Task_Net */
 osThreadId_t Task_NetHandle;
-uint32_t Task_NetBuffer[ 1024 ];
+uint32_t Task_NetBuffer[ 1536 ];
 osStaticThreadDef_t Task_NetControlBlock;
 const osThreadAttr_t Task_Net_attributes = {
   .name = "Task_Net",
@@ -84,7 +84,7 @@ const osThreadAttr_t Task_RS232_attributes = {
 };
 /* Definitions for Task_RS485 */
 osThreadId_t Task_RS485Handle;
-uint32_t Task_RS485Buffer[ 128 ];
+uint32_t Task_RS485Buffer[ 256 ];
 osStaticThreadDef_t Task_RS485ControlBlock;
 const osThreadAttr_t Task_RS485_attributes = {
   .name = "Task_RS485",
@@ -144,7 +144,7 @@ const osThreadAttr_t Task_Shutdown_attributes = {
 };
 /* Definitions for Task_Pollin */
 osThreadId_t Task_PollinHandle;
-uint32_t Task_PollinBuffer[ 128 ];
+uint32_t Task_PollinBuffer[ 256 ];
 osStaticThreadDef_t Task_PollinControlBlock;
 const osThreadAttr_t Task_Pollin_attributes = {
   .name = "Task_Pollin",
