@@ -186,19 +186,19 @@ void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)  //weak函数可以在这里
     }
 }
 
-uint8_t Get_Temp(DeviceData_Rx_Data_t *temp_data) //传指针可以给实际数据赋值
+uint8_t Get_Temp(float *temperature_c) //计算完成后通过指针返回摄氏度
 {
     uint16_t temp_raw;
     uint16_t vrefint_raw;
     uint32_t vrefint_mv;
     int32_t temp_celsius;
 
-    if (temp_data == NULL)//检查指针是否为空
+    if (temperature_c == NULL)//检查指针是否为空
     {
         return 0U;
     }
 
-    *temp_data = (DeviceData_Rx_Data_t){0};
+    *temperature_c = 0.0f;
 
     __DMB();//确保读取s_adc_sample_ready前，DMA传输已完成
     if (s_adc_sample_ready == 0U)
@@ -226,19 +226,14 @@ uint8_t Get_Temp(DeviceData_Rx_Data_t *temp_data) //传指针可以给实际数�
         LL_ADC_RESOLUTION_12B
     );//计算温度传感器的实际温度值，单位为摄氏度
 
-    temp_data->timestamp = TimeStamp;
-    temp_data->dev_type = DEV_TYPE_GATEWAY_SELF;
-    temp_data->dev_id = 0x00U;
-    temp_data->data_len = sizeof(Dev_Gateway_Temp_t);
-    temp_data->payload.GatewaySelf.temperature_c = (float)temp_celsius;
+    *temperature_c = (float)temp_celsius;
 
     return 1U;
 }
 
 void Task_Edge_Run(void *argument)
 {
-  // 单条设备数据，由共享批次函数打包后进入静态队列。
-  DeviceData_Rx_Data_t temp_data; //用于存储温湿度传感器数据的队列Item结构体
+  float temperature_c;
 
   while (Temp_Start() == 0U)//等待温湿度传感器初始化完
   {
@@ -248,11 +243,12 @@ void Task_Edge_Run(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    osDelay(600);   //每600ms执行一次Task
+    osDelay(1000);   //每1s同步一次网关温度全局状态
 
-    if (Get_Temp(&temp_data) != 0U)
+    if (Get_Temp(&temperature_c) != 0U)
     {
-      DeviceData_UpdateTemperatureSample(&temp_data);
+      temp_self = temperature_c;
+      APP_DEBUG_ADD(temp_update_ok, 1U);
     }
   }
 }

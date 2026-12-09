@@ -49,6 +49,7 @@ static volatile err_t s_mqtt_publish_result = ERR_OK;
   "gw": 1,                                  //网关ID
   "seq": 1024,                              //包序号，Task_Net 维护，每包 +1，用于丢包检测
   "ts": 1732435200,                         //上云时间,读TimeStamp这个全局变量,Core\Src\main.c 111 TimeStamp为首次初始化,后续由定时器控制自增
+  "temp": 365,                              //网关温度状态，读全局temp_self，单位为0.1摄氏度
   "cnt": 5,                                 //包内具体数据条数量
   "items": [                                //以下均为包内具体数据(该任务不能修改数据里的值,数据本身从队列Queue_DeviceData_Rx里来)
     {
@@ -163,26 +164,16 @@ static uint8_t JSON_WriteItem(
         );
     }
 
-    if (item->dev_type == DEV_TYPE_GATEWAY_SELF)
-    {
-        return JSON_Write(
-            writer,
-            "{\"temp\":%ld}}",
-            JSON_Scale(item->payload.GatewaySelf.temperature_c, 10.0f)
-        );
-    }
-
     return JSON_Write(writer, "{}");
 }
 
 int json_fill_block(char *buf, int size,
-                    const DeviceData_Rx_t *blk,
+                    const DataBlock_t *blk,
                     uint32_t seq)
 {
     JSON_Writer_t writer;
     uint32_t index;
     uint32_t count;
-    uint32_t total_count;
 
     if ((buf == NULL) || (blk == NULL) || (size <= 0))
     {
@@ -190,11 +181,10 @@ int json_fill_block(char *buf, int size,
     }
 
     count = blk->data_count;
-    if (count > (ITEM_PER_BLOCK - 1U))
+    if (count > DATA_PER_BLOCK)
     {
-        count = ITEM_PER_BLOCK - 1U;
+        count = DATA_PER_BLOCK;
     }
-    total_count = count + 1U;
 
     writer.buffer = buf;
     writer.capacity = (size_t)size;
@@ -203,12 +193,13 @@ int json_fill_block(char *buf, int size,
 
     if (JSON_Write(
             &writer,
-            "{\"p\":%u,\"gw\":%u,\"seq\":%lu,\"ts\":%lu,\"cnt\":%lu,\"items\":[",
+            "{\"p\":%u,\"gw\":%u,\"seq\":%lu,\"ts\":%lu,\"temp\":%ld,\"cnt\":%lu,\"items\":[",
             (unsigned int)JSON_PROTO_VER,
             (unsigned int)JSON_GW_ID,
             (unsigned long)seq,
             (unsigned long)TimeStamp,
-            (unsigned long)total_count
+            JSON_Scale(temp_self, 10.0f),
+            (unsigned long)count
         ) == 0U)
     {
         return 0;
@@ -220,15 +211,6 @@ int json_fill_block(char *buf, int size,
         {
             return 0;
         }
-    }
-
-    if (JSON_WriteItem(
-            &writer,
-            &blk->data[ITEM_PER_BLOCK - 1U],
-            (count == 0U)
-        ) == 0U)
-    {
-        return 0;
     }
 
     if (JSON_Write(&writer, "]}") == 0U)
@@ -441,14 +423,6 @@ static uint8_t MQTT_BuildTopic(
             MQTT_GATEWAY_ROOT,
             (unsigned int)item->dev_id);
     }
-    else if (item->dev_type == DEV_TYPE_GATEWAY_SELF)
-    {
-        length = snprintf(
-            topic,
-            topic_size,
-            "%s/temp",
-            MQTT_GATEWAY_ROOT);
-    }
     else
     {
         length = snprintf(
@@ -484,11 +458,12 @@ static int JSON_FillSingleItem(
 
     if (JSON_Write(
             &writer,
-            "{\"p\":%u,\"gw\":%u,\"seq\":%lu,\"ts\":%lu,\"cnt\":1,\"items\":[",
+            "{\"p\":%u,\"gw\":%u,\"seq\":%lu,\"ts\":%lu,\"temp\":%ld,\"cnt\":1,\"items\":[",
             (unsigned int)JSON_PROTO_VER,
             (unsigned int)JSON_GW_ID,
             (unsigned long)seq,
-            (unsigned long)TimeStamp) == 0U)
+            (unsigned long)TimeStamp,
+            JSON_Scale(temp_self, 10.0f)) == 0U)
     {
         return 0;
     }
@@ -569,7 +544,8 @@ static uint8_t MQTT_PublishMessage(
 /*---------------------------------------------------------Task_Net_Run------------------------------------------------------------- */
 void Task_Net_Run(void *argument)
 {
-    static DeviceData_Rx_t blk;
+    static DataBlock_t *blk;
+    static DeviceData_Rx_t queue_item;
     static char topic[MQTT_TOPIC_SIZE];
     static char json_buf[JSON_BUF_SIZE];
     static uint8_t block_pending;
@@ -592,13 +568,15 @@ void Task_Net_Run(void *argument)
         {
             APP_DEBUG_SET(net_stage, 1U);
             if (DeviceData_QueueGet(
-                &blk,
+                &queue_item,
                 osWaitForever
-            ) == 0U)
+            ) == 0U ||
+                (queue_item.data_ptr == NULL))
             {
                 continue;
             }
 
+            blk = queue_item.data_ptr;
             block_pending = 1U;
             publish_index = 0U;
             APP_DEBUG_SET(net_stage, 2U);
@@ -606,21 +584,22 @@ void Task_Net_Run(void *argument)
             APP_DEBUG_SET(net_json_len, 0U);
         }
 
-        item_count = blk.data_count;
-        if (item_count > (ITEM_PER_BLOCK - 1U))
+        item_count = blk->data_count;
+        if (item_count > DATA_PER_BLOCK)
         {
-            item_count = ITEM_PER_BLOCK - 1U;
+            item_count = DATA_PER_BLOCK;
+        }
+        if (item_count == 0U)
+        {
+            DeviceData_QueueRelease(blk);
+            blk = NULL;
+            block_pending = 0U;
+            APP_DEBUG_SET(net_block_pending, 0U);
+            continue;
         }
 
-        /* data[0..8]逐条发布，data[9]作为温度最后发布。 */
-        if (publish_index < item_count)
-        {
-            item = &blk.data[publish_index];
-        }
-        else
-        {
-            item = &blk.data[ITEM_PER_BLOCK - 1U];
-        }
+        /* 温度作为JSON根节点的全局状态，不再占用数据块条目。 */
+        item = &blk->data[publish_index];
 
         if (MQTT_BuildTopic(topic, sizeof(topic), item) == 0U)
         {
@@ -658,8 +637,10 @@ void Task_Net_Run(void *argument)
         APP_DEBUG_SET(net_stage, 5U);
 
         publish_index++;
-        if (publish_index >= (uint8_t)(item_count + 1U))
+        if (publish_index >= item_count)
         {
+            DeviceData_QueueRelease(blk);
+            blk = NULL;
             block_pending = 0U;
             APP_DEBUG_SET(net_block_pending, 0U);
             APP_DEBUG_SET(net_json_len, 0U);

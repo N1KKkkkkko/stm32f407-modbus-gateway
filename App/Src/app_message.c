@@ -9,27 +9,61 @@
 #include "task.h"
 #include "cmsis_os.h"
 
+#include <string.h>
+
 #include "app_tasks.h"
 
 volatile AppDebug_t g_app_debug;
 
-#define DEVICE_DATA_RS485_CAPACITY (ITEM_PER_BLOCK - 1U)
-#define DEVICE_DATA_TEMP_INDEX     (ITEM_PER_BLOCK - 1U)
+#define DEVICE_DATA_RS485_CAPACITY DATA_PER_BLOCK
 
-static DeviceData_Rx_t DeviceData_Batch;
-static DeviceData_Rx_t DeviceData_SubmitBlock;
+static DataBlock_t devicedata_pool[DEVICE_DATA_POOL_BLOCK_COUNT];
+static uint8_t devicedata_pool_used[DEVICE_DATA_POOL_BLOCK_COUNT];
+static DataBlock_t *DeviceData_Batch = NULL;
 
-/* 将当前批次复制到提交快照，并清空下一批的计数。 */
-static uint8_t DeviceData_PrepareSubmit(void)
+/* 在临界区内从静态池取得一个空闲数据块。 */
+static DataBlock_t *DeviceData_BlockAllocLocked(void)
 {
-    uint8_t ready = 0U;
+    uint32_t index;
+
+    for (index = 0U; index < DEVICE_DATA_POOL_BLOCK_COUNT; index++)
+    {
+        if (devicedata_pool_used[index] == 0U)
+        {
+            devicedata_pool_used[index] = 1U;
+            (void)memset(
+                &devicedata_pool[index],
+                0,
+                sizeof(DataBlock_t));
+            return &devicedata_pool[index];
+        }
+    }
+
+    return NULL;
+}
+
+/* 在临界区内取得当前生产块，没有空闲块时返回NULL。 */
+static DataBlock_t *DeviceData_BatchGetLocked(void)
+{
+    if (DeviceData_Batch == NULL)
+    {
+        DeviceData_Batch = DeviceData_BlockAllocLocked();
+    }
+
+    return DeviceData_Batch;
+}
+
+/* 批次填满后交出当前块指针，由Task_Net负责消费和归还。 */
+static DataBlock_t *DeviceData_PrepareSubmit(void)
+{
+    DataBlock_t *ready = NULL;
 
     taskENTER_CRITICAL();
-    if (DeviceData_Batch.data_count >= DEVICE_DATA_RS485_CAPACITY)
+    if ((DeviceData_Batch != NULL) &&
+        (DeviceData_Batch->data_count >= DEVICE_DATA_RS485_CAPACITY))
     {
-        DeviceData_SubmitBlock = DeviceData_Batch;
-        DeviceData_Batch.data_count = 0U;
-        ready = 1U;
+        ready = DeviceData_Batch;
+        DeviceData_Batch = NULL;
     }
     taskEXIT_CRITICAL();
 
@@ -39,27 +73,35 @@ static uint8_t DeviceData_PrepareSubmit(void)
 /* 将单条RS485数据写入批次，满9条后统一提交。 */
 void DeviceData_QueueDeviceSample(const DeviceData_Rx_Data_t *sample)
 {
+    DataBlock_t *block;
+    DataBlock_t *ready;
+    DeviceData_Rx_t queue_item;
+
     if ((sample == NULL) || (Queue_DeviceData_RxHandle == NULL))
     {
         return;
     }
 
     taskENTER_CRITICAL();
-    if (DeviceData_Batch.data_count < DEVICE_DATA_RS485_CAPACITY)
+    block = DeviceData_BatchGetLocked();
+    if ((block != NULL) &&
+        (block->data_count < DEVICE_DATA_RS485_CAPACITY))
     {
-        DeviceData_Batch.data[DeviceData_Batch.data_count] = *sample;
-        DeviceData_Batch.data_count++;
+        block->data[block->data_count] = *sample;
+        block->data_count++;
         APP_DEBUG_SET(
             rs485_batch_count,
-            DeviceData_Batch.data_count);
+            block->data_count);
     }
     taskEXIT_CRITICAL();
 
-    if (DeviceData_PrepareSubmit() != 0U)
+    ready = DeviceData_PrepareSubmit();
+    if (ready != NULL)
     {
+        queue_item.data_ptr = ready;
         while (osMessageQueuePut(
                    Queue_DeviceData_RxHandle,
-                   &DeviceData_SubmitBlock,
+                   &queue_item,
                    0U,
                    osWaitForever) != osOK)
         {
@@ -73,38 +115,27 @@ void DeviceData_QueueDeviceSample(const DeviceData_Rx_Data_t *sample)
     }
 }
 
-/* Edge只更新温度专用槽，不直接操作队列。 */
-void DeviceData_UpdateTemperatureSample(
-    const DeviceData_Rx_Data_t *sample)
-{
-    if (sample == NULL)
-    {
-        return;
-    }
-
-    taskENTER_CRITICAL();
-    DeviceData_Batch.data[DEVICE_DATA_TEMP_INDEX] = *sample;
-    APP_DEBUG_ADD(temp_update_ok, 1U);
-    taskEXIT_CRITICAL();
-}
-
-/* 从设备数据队列读取一个8条数据块。 */
+/* 从设备数据队列读取一个数据块指针。 */
 uint8_t DeviceData_QueueGet(
-    DeviceData_Rx_t *block,
+    DeviceData_Rx_t *item,
     uint32_t timeout_tick)
 {
-    if ((block == NULL) || (Queue_DeviceData_RxHandle == NULL))
+    DeviceData_Rx_t received = {NULL};
+
+    if ((item == NULL) || (Queue_DeviceData_RxHandle == NULL))
     {
         return 0U;
     }
 
+    item->data_ptr = NULL;
     APP_DEBUG_SET(net_waiting_queue, 1U);
     if (osMessageQueueGet(
             Queue_DeviceData_RxHandle,
-            block,
+            &received,
             NULL,
             timeout_tick) == osOK)
     {
+        item->data_ptr = received.data_ptr;
         APP_DEBUG_SET(net_waiting_queue, 0U);
         APP_DEBUG_SET(
             queue_items,
@@ -114,6 +145,42 @@ uint8_t DeviceData_QueueGet(
 
     APP_DEBUG_SET(net_waiting_queue, 1U);
     return 0U;
+}
+
+/* 将Task_Net处理完成的数据块归还静态池。 */
+void DeviceData_QueueRelease(DataBlock_t *block)
+{
+    uintptr_t base;
+    uintptr_t address;
+    uintptr_t offset;
+    uint32_t index;
+
+    if (block == NULL)
+    {
+        return;
+    }
+
+    base = (uintptr_t)&devicedata_pool[0];
+    address = (uintptr_t)block;
+    if ((address < base) ||
+        (address >= (base + sizeof(devicedata_pool))))
+    {
+        return;
+    }
+
+    offset = address - base;
+    if ((offset % sizeof(DataBlock_t)) != 0U)
+    {
+        return;
+    }
+
+    index = (uint32_t)(offset / sizeof(DataBlock_t));
+    taskENTER_CRITICAL();
+    if (block != DeviceData_Batch)
+    {
+        devicedata_pool_used[index] = 0U;
+    }
+    taskEXIT_CRITICAL();
 }
 
 /* 将Modbus请求交给Task_RS485。 */

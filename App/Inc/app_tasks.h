@@ -86,10 +86,11 @@ extern volatile AppDebug_t g_app_debug;
 
 // Task_Edge.c
 extern volatile uint32_t TimeStamp;
+extern volatile float temp_self;
 uint32_t Timestamp_Init(void);
 uint8_t Time3_Start(void);
 uint8_t Temp_Start(void);
-uint8_t Get_Temp(DeviceData_Rx_Data_t *temp_data);
+uint8_t Get_Temp(float *temperature_c);
 void Task_Edge_Run(void *argument);
 
 // Task_Net.c

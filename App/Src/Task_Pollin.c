@@ -48,7 +48,7 @@ static uint32_t RS485_PollCursor = 0U;
 static void RS485_PackRawRegisters(
     const uint16_t *registers,
     uint16_t register_count,
-    DeviceData_Rx_t *device_data)
+    DataBlock_t *device_data)
 {
     uint16_t index;
 
