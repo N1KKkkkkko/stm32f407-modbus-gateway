@@ -59,7 +59,7 @@ typedef struct
 {
     uint8_t enabled;                            //轮询使能开关
     uint8_t slave_address;                      //从站地址
-    uint32_t poll_interval_ms;                  //轮询时间  
+    uint32_t poll_interval_ms;                  //轮询间隔时间  
     const DeviceTypeProfile_t *profile;         //设备类型模板
 } RS485_SlaveMachine_t;
 

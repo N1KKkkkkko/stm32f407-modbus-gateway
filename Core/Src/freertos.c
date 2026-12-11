@@ -486,5 +486,48 @@ void Task_Pollin_Entry(void *argument)
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
 
+/* 栈溢出钩子使用的中文注释变量，可在Keil的Watch窗口中直接观察。 */
+volatile TaskHandle_t g_stack_overflow_task = NULL;
+volatile char g_stack_overflow_task_name[configMAX_TASK_NAME_LEN] = {0};
+volatile uint32_t g_stack_overflow_count = 0U;
+
+/**
+  * @brief FreeRTOS任务栈溢出回调。
+  * @param xTask 发生栈溢出的任务句柄
+  * @param pcTaskName 发生栈溢出的任务名称
+  * @note 保存任务句柄和名称后关闭中断，便于调试器暂停并定位问题。
+  */
+void vApplicationStackOverflowHook(
+    TaskHandle_t xTask,
+    signed char *pcTaskName)
+{
+  uint32_t index;
+
+  g_stack_overflow_task = xTask;
+  g_stack_overflow_count++;
+
+  for (index = 0U; index < (configMAX_TASK_NAME_LEN - 1U); index++)
+  {
+    if (pcTaskName == NULL)
+    {
+      g_stack_overflow_task_name[index] = '\0';
+      break;
+    }
+
+    g_stack_overflow_task_name[index] = (char)pcTaskName[index];
+    if (g_stack_overflow_task_name[index] == '\0')
+    {
+      break;
+    }
+  }
+  g_stack_overflow_task_name[configMAX_TASK_NAME_LEN - 1U] = '\0';
+
+  taskDISABLE_INTERRUPTS();
+  for (;;)
+  {
+    __NOP();
+  }
+}
+
 /* USER CODE END Application */
 

@@ -75,6 +75,9 @@ typedef struct
 } AppDebug_t;
 
 extern volatile AppDebug_t g_app_debug;
+extern volatile TaskHandle_t g_stack_overflow_task;
+extern volatile char g_stack_overflow_task_name[configMAX_TASK_NAME_LEN];
+extern volatile uint32_t g_stack_overflow_count;
 
 #if (APP_DEBUG_ENABLE != 0U)
 #define APP_DEBUG_SET(field, value) (g_app_debug.field = (value))
