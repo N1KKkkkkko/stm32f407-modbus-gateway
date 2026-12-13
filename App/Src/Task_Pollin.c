@@ -25,7 +25,7 @@
 
 /* 轮询状态结构体 */
 typedef struct
-{                           
+{                        
     uint32_t next_poll_tick;            // 下次轮询最小时间戳,大于这个时间戳就可以轮询了
     uint8_t function_index;             // 当前设备模板中的功能表的功能索引,functable的数组下标
     uint8_t retry_count;                // 轮询失败重试次数,RS485_POLL_MAX_RETRIES 最大重试次数 超过就放弃本次轮询
@@ -35,7 +35,7 @@ typedef struct
 } RS485_SlaveMachineState_t;            
 
 static RS485_SlaveMachineState_t
-    RS485_SlaveMachineStates[RS485_SLAVE_MACHINE_COUNT];
+    RS485_SlaveMachineStates[RS485_SLAVE_MACHINE_COUNT];//设备状态表，每个设备都有
 
 /* 就绪队列保存设备索引，保证同一时刻到期的设备按FIFO顺序轮询 */
 typedef struct
@@ -304,7 +304,7 @@ static void RS485_DeviceSchedulerInit(void)
     machine_ready.count = 0U;
     machine_wait.count = 0U;
 
-    for (device_index = 0U;
+    for (device_index = 0U;//从0开始遍历所有设备索引
          device_index < RS485_SLAVE_MACHINE_COUNT;
          device_index++)
     {
@@ -412,7 +412,7 @@ static uint32_t RS485_HandlePollFailure(
     RS485_SlaveMachineState_t *device_state,
     int32_t error_code,
     uint32_t cycle_start_tick,
-    uint32_t finish_tick)
+    uint32_t cycle_finish_tick)
 {
     uint32_t retry_ticks;
     uint32_t interval_ticks;
@@ -430,7 +430,7 @@ static uint32_t RS485_HandlePollFailure(
         (device_state->retry_count < RS485_POLL_MAX_RETRIES))  //可重试
     {
         uint32_t now_tick = osKernelGetTickCount();
-        uint32_t elapsed_tick = now_tick - finish_tick;
+        uint32_t elapsed_tick = now_tick - cycle_finish_tick;
 
         device_state->retry_count++;
         if (elapsed_tick < retry_ticks)
@@ -457,7 +457,7 @@ void Task_Pollin_Run(void *argument)
     uint32_t now_tick;
     uint32_t due_tick;
     uint32_t cycle_start_tick;
-    uint32_t finish_tick;
+    uint32_t cycle_finish_tick;
     uint32_t interval_ticks;
     uint32_t wait_ticks;
     uint16_t device_index;
@@ -548,7 +548,7 @@ void Task_Pollin_Run(void *argument)
                 result = RS485_PollDeviceOnce(device, function, &response);
             }
 
-            finish_tick = osKernelGetTickCount();
+            cycle_finish_tick = osKernelGetTickCount();
 
             if (result == RS485_STATUS_OK)
             {
@@ -586,7 +586,7 @@ void Task_Pollin_Run(void *argument)
                 device_state,
                 response.error_code,
                 cycle_start_tick,
-                finish_tick);
+                cycle_finish_tick);
             if (wait_ticks == 0U)
             {
                 break;

@@ -6244,6 +6244,11 @@
               <FileType>5</FileType>
               <FilePath>..\BSP\Inc\RS485_Port.h</FilePath>
             </File>
+            <File>
+              <FileName>W25Q64_SPI.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\BSP\Inc\W25Q64_SPI.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -6258,6 +6263,11 @@
               <FileName>RS485_Port.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\BSP\Src\RS485_Port.c</FilePath>
+            </File>
+            <File>
+              <FileName>W25Q64_SPI.C</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\BSP\Src\W25Q64_SPI.C</FilePath>
             </File>
           </Files>
         </Group>

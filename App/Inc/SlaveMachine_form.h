@@ -98,6 +98,7 @@ static const DeviceTypeProfile_t Acrel_DTSD1352_Profile =
 
 /* =============================================== 从站设备表（设备轮询表） ========================================================= */
 
+// 从站设备表的下标即为device_index
 static const RS485_SlaveMachine_t RS485_SlaveMachines[] =
 {
     {
