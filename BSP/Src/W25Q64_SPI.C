@@ -11,6 +11,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
 #include "main.h"
 #include "spi.h"
 
@@ -41,11 +42,153 @@
 #define W25Q64_BLOCK_ERASE_TIMEOUT_MS   3000U   /* 块擦除超时 */
 #define W25Q64_CHIP_ERASE_TIMEOUT_MS  120000U   /* 整片擦除超时 */
 
-/* 单次HAL SPI收发的最大分段长度，防止uint16长度溢出。 */
-#define W25Q64_TRANSFER_CHUNK_SIZE      4096U
+/* 单次读取覆盖一个日志槽，连续读分段期间保持 CS 为低。 */
+#define W25Q64_TRANSFER_CHUNK_SIZE       512U
+#define W25Q64_DMA_TIMEOUT_MS            100U
 
-/* W25Q64_Write执行扇区读改写时使用的4KB缓存。 */
+volatile W25Q64_DmaStats_t g_w25q64_dma;
+
+/* 单独放置覆盖写缓存，ARMCC 在只使用追加日志时可随 W25Q64_Write 一起裁剪。 */
+#if defined(__CC_ARM)
+#pragma arm section zidata="W25Q64_SectorCache"
+#endif
 static uint8_t s_w25q64_sector_buffer[W25Q64_SECTOR_SIZE];
+#if defined(__CC_ARM)
+#pragma arm section zidata
+#endif
+
+/* SPI2 为双线主机。读时发送 FF 提供时钟，写时同步接收并丢弃回读。
+ * 独立 SRAM 缓冲使 DMA 不依赖调用者的地址区域及错误退出后的缓冲寿命。
+ */
+static uint8_t s_dma_tx[W25Q64_TRANSFER_CHUNK_SIZE];
+static uint8_t s_dma_rx[W25Q64_TRANSFER_CHUNK_SIZE];
+static StaticSemaphore_t s_dma_sem_storage;
+static SemaphoreHandle_t s_dma_sem;
+static volatile uint8_t s_dma_active;
+static volatile uint8_t s_dma_success;
+
+/* IRQ 只记录结果并唤醒持有 CS 的任务，不在中断内调度下一条命令。 */
+static void W25Q64_DmaComplete(SPI_HandleTypeDef *hspi, uint8_t success)
+{
+    BaseType_t wake = pdFALSE;
+    if (hspi == &hspi2 && s_dma_active != 0U)
+    {
+        s_dma_active = 0U;
+        s_dma_success = success;
+        (void)xSemaphoreGiveFromISR(s_dma_sem, &wake);
+        portYIELD_FROM_ISR(wake);
+    }
+}
+
+void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
+{
+    W25Q64_DmaComplete(hspi, 1U);
+}
+
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
+{
+    W25Q64_DmaComplete(hspi, 0U);
+}
+
+/* HAL 的错误回调可能已经清除了 SPI DMA 请求位，但另一条流仍未结束。
+ * 单独清理两个 Stream，保留 USART2 等其他 DMA1 用户的中断。 */
+static void W25Q64_ResetStream(DMA_HandleTypeDef *dma)
+{
+    if (dma->State == HAL_DMA_STATE_BUSY)
+    {
+        (void)HAL_DMA_Abort(dma);
+    }
+    if (HAL_DMA_DeInit(dma) == HAL_OK)
+    {
+        (void)HAL_DMA_Init(dma);
+    }
+}
+
+static void W25Q64_AbortDma(void)
+{
+    s_dma_active = 0U;
+    HAL_NVIC_DisableIRQ(SPI2_IRQn);
+    HAL_NVIC_DisableIRQ(DMA1_Stream3_IRQn);
+    HAL_NVIC_DisableIRQ(DMA1_Stream4_IRQn);
+    g_w25q64_dma.last_spi_error = hspi2.ErrorCode;
+    (void)HAL_SPI_Abort(&hspi2);
+    W25Q64_ResetStream(hspi2.hdmarx);
+    W25Q64_ResetStream(hspi2.hdmatx);
+    HAL_NVIC_ClearPendingIRQ(DMA1_Stream3_IRQn);
+    HAL_NVIC_ClearPendingIRQ(DMA1_Stream4_IRQn);
+    HAL_NVIC_ClearPendingIRQ(SPI2_IRQn);
+    HAL_NVIC_EnableIRQ(DMA1_Stream3_IRQn);
+    HAL_NVIC_EnableIRQ(DMA1_Stream4_IRQn);
+    HAL_NVIC_EnableIRQ(SPI2_IRQn);
+}
+
+static uint8_t W25Q64_UseDma(uint16_t length)
+{
+#if W25Q64_DMA_MIN_BYTES != 0U
+    return (length >= W25Q64_DMA_MIN_BYTES &&
+            length <= W25Q64_TRANSFER_CHUNK_SIZE &&
+            xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
+#else
+    (void)length;
+    return 0U;
+#endif
+}
+
+/* 保持 BSP 同步返回语义，等待硬件期间释放 CPU。传输开始后若发生错误，
+ * 当前 CS 事务直接失败，不在同一命令下再次发送可能已写入的字节。 */
+static W25Q64_Status_t W25Q64_TransferDma(
+    const uint8_t *tx, uint8_t *rx, uint16_t length)
+{
+    W25Q64_Status_t result = W25Q64_STATUS_SPI_ERROR;
+
+    if (s_dma_sem == NULL)
+    {
+        s_dma_sem = xSemaphoreCreateBinaryStatic(&s_dma_sem_storage);
+        if (s_dma_sem == NULL)
+        {
+            g_w25q64_dma.errors++;
+            return W25Q64_STATUS_SPI_ERROR;
+        }
+    }
+    if (tx != NULL)
+    {
+        memcpy(s_dma_tx, tx, length);
+    }
+    else
+    {
+        memset(s_dma_tx, 0xFF, length);
+    }
+
+    (void)xSemaphoreTake(s_dma_sem, 0U);
+    s_dma_success = 0U;
+    s_dma_active = 1U;
+    if (HAL_SPI_TransmitReceive_DMA(&hspi2, s_dma_tx, s_dma_rx, length) == HAL_OK)
+    {
+        if (xSemaphoreTake(s_dma_sem, pdMS_TO_TICKS(W25Q64_DMA_TIMEOUT_MS)) != pdTRUE)
+        {
+            g_w25q64_dma.timeouts++;
+            result = W25Q64_STATUS_TIMEOUT;
+        }
+        else if (s_dma_success && hspi2.ErrorCode == HAL_SPI_ERROR_NONE &&
+                 hspi2.hdmatx->ErrorCode == HAL_DMA_ERROR_NONE &&
+                 hspi2.hdmarx->ErrorCode == HAL_DMA_ERROR_NONE)
+        {
+            if (rx != NULL)
+            {
+                memcpy(rx, s_dma_rx, length);
+                g_w25q64_dma.read_bytes += length;
+            }
+            else
+            {
+                g_w25q64_dma.write_bytes += length;
+            }
+            return W25Q64_STATUS_OK;
+        }
+    }
+    g_w25q64_dma.errors++;
+    W25Q64_AbortDma();
+    return result;
+}
 
 /* 拉低片选，开始一次W25Q64命令事务。 */
 static void W25Q64_Select(void)
@@ -80,6 +223,10 @@ static W25Q64_Status_t W25Q64_Transmit(
         return W25Q64_STATUS_PARAMETER;
     }
 
+    if (W25Q64_UseDma(length))
+    {
+        return W25Q64_TransferDma(data, NULL, length);
+    }
     if (HAL_SPI_Transmit(
             &hspi2,
             data,
@@ -108,6 +255,10 @@ static W25Q64_Status_t W25Q64_Receive(
         return W25Q64_STATUS_PARAMETER;
     }
 
+    if (W25Q64_UseDma(length))
+    {
+        return W25Q64_TransferDma(NULL, data, length);
+    }
     if (HAL_SPI_Receive(
             &hspi2,
             data,

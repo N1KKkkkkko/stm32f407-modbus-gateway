@@ -6145,6 +6145,11 @@
           <GroupName>App/Inc</GroupName>
           <Files>
             <File>
+              <FileName>offline_log.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\App\Inc\offline_log.h</FilePath>
+            </File>
+            <File>
               <FileName>app_message.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\App\Inc\app_message.h</FilePath>
@@ -6178,6 +6183,11 @@
               <FileName>Task_FStorage.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\App\Src\Task_FStorage.c</FilePath>
+            </File>
+            <File>
+              <FileName>offline_log.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\App\Src\offline_log.c</FilePath>
             </File>
             <File>
               <FileName>Task_Net.c</FileName>

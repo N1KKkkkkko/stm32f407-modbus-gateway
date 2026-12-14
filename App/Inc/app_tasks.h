@@ -24,6 +24,7 @@
 // CubeMX generated task handle in freertos.c
 extern osThreadId_t Task_PollinHandle;
 extern osMessageQueueId_t Queue_DeviceData_RxHandle;
+extern osMessageQueueId_t Queue_FlashDataHandle;
 
 /* Queue_Modbus_Request: Task_Pollin -> Task_RS485 (one Modbus_Request_t) */
 extern osMessageQueueId_t Queue_Modbus_RequestHandle;
@@ -69,6 +70,19 @@ typedef struct
     volatile uint32_t net_seq;
     volatile int32_t net_last_errno;
 
+    volatile uint32_t net_online;
+    volatile uint32_t net_to_flash;       // 已交接的样本数
+    volatile uint32_t pool_dropped;       // RAM 池耗尽
+    volatile uint32_t flash_ready;
+    volatile uint32_t flash_pending;      // Flash 待补传样本数
+    volatile uint32_t flash_saved;
+    volatile uint32_t flash_replayed;     // PUBACK 后确认已落盘
+    volatile uint32_t flash_errors;
+    volatile uint32_t flash_dropped;      // 队列满、介质故障或容量不足
+    volatile uint32_t flash_bad_slots;
+    volatile uint32_t flash_last_error;   // OfflineResult_t
+    volatile uint32_t flash_driver_status;// W25Q64_Init 返回值
+
     volatile uint32_t pollin_stage;
     volatile uint32_t rs485_stage;
     volatile uint32_t net_stage;
@@ -95,6 +109,12 @@ uint8_t Time3_Start(void);
 uint8_t Temp_Start(void);
 uint8_t Get_Temp(float *temperature_c);
 void Task_Edge_Run(void *argument);
+
+// Task_FStorage.c，历史样本只允许 Task_Net 读取，成功发布后确认。
+void Task_FStorage_Run(void *argument);
+uint8_t Flash_Enqueue(DataBlock_t *block, uint8_t first);
+const DeviceData_Rx_Data_t *Flash_HistoryPeek(void);
+void Flash_HistoryConfirm(void);
 
 // Task_Net.c
 void Task_Net_Run(void *argument);

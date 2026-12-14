@@ -102,6 +102,10 @@ typedef char DeviceData_RxQueueItemSizeCheck[
     (sizeof(DeviceData_Rx_t) == DEVICE_DATA_RX_QUEUE_ITEM_SIZE) ? 1 : -1
 ];
 
+typedef char FlashDataQueueItemSizeCheck[
+    (sizeof(FlashData_t) == 4U) ? 1 : -1
+];
+
 typedef char LogDataQueueItemSizeCheck[
     (sizeof(LogData_t) == LOG_DATA_QUEUE_ITEM_SIZE) ? 1 : -1
 ];
@@ -123,7 +127,7 @@ uint8_t DeviceData_QueueGet(
     DeviceData_Rx_t *item,
     uint32_t timeout_tick);
 
-/* Task_Net处理完数据块后归还静态内存池。 */
+/* 块的最后持有者（Net 或 FStorage）负责归还静态内存池。 */
 void DeviceData_QueueRelease(DataBlock_t *block);
 
 /* Modbus请求和响应队列操作，阻塞策略由消息模块统一维护。 */

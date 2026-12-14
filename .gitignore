@@ -41,3 +41,7 @@ Desktop.ini
 
 # vscode隐私设置
 .vscode\settings.json
+
+# 开发文档以及测试文件夹
+Docs/
+Tests/

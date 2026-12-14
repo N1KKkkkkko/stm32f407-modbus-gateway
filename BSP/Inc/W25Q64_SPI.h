@@ -17,6 +17,23 @@ extern "C" {
 #define W25Q64_BLOCK_SIZE          65536U
 #define W25Q64_CAPACITY           0x800000U
 
+/* 单段达到此长度才启动 DMA。设置为 0 可对比纯阻塞传输。 */
+#ifndef W25Q64_DMA_MIN_BYTES
+#define W25Q64_DMA_MIN_BYTES          64U
+#endif
+
+/* Keil Watch 观察实际成功传输量，错误与等待超时单独计数。 */
+typedef struct
+{
+    uint32_t read_bytes;
+    uint32_t write_bytes;
+    uint32_t errors;
+    uint32_t timeouts;
+    uint32_t last_spi_error;
+} W25Q64_DmaStats_t;
+
+extern volatile W25Q64_DmaStats_t g_w25q64_dma;
+
 #define W25Q64_MANUFACTURER_ID      0xEFU
 #define W25Q64_MEMORY_TYPE_ID       0x40U
 #define W25Q64_JEDEC_CAPACITY_ID    0x17U

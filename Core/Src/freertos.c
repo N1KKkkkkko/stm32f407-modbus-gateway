@@ -96,7 +96,7 @@ const osThreadAttr_t Task_RS485_attributes = {
 };
 /* Definitions for Task_FStorage */
 osThreadId_t Task_FStorageHandle;
-uint32_t Task_FStorageBuffer[ 128 ];
+uint32_t Task_FStorageBuffer[ 512 ];
 osStaticThreadDef_t Task_FStorageControlBlock;
 const osThreadAttr_t Task_FStorage_attributes = {
   .name = "Task_FStorage",
@@ -104,7 +104,7 @@ const osThreadAttr_t Task_FStorage_attributes = {
   .cb_size = sizeof(Task_FStorageControlBlock),
   .stack_mem = &Task_FStorageBuffer[0],
   .stack_size = sizeof(Task_FStorageBuffer),
-  .priority = (osPriority_t) osPriorityNormal6,
+  .priority = (osPriority_t) osPriorityBelowNormal7,
 };
 /* Definitions for Task_Edge */
 osThreadId_t Task_EdgeHandle;
@@ -406,11 +406,7 @@ void Task_RS485_Entry(void *argument)
 void Task_FStorage_Entry(void *argument)
 {
   /* USER CODE BEGIN Task_FStorage_Entry */
-  /* Infinite loop */
-  for(;;)
-  {
-    osDelay(1);
-  }
+  Task_FStorage_Run(argument);
   /* USER CODE END Task_FStorage_Entry */
 }
 

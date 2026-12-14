@@ -20,6 +20,8 @@ volatile AppDebug_t g_app_debug;
 static DataBlock_t devicedata_pool[DEVICE_DATA_POOL_BLOCK_COUNT];
 static uint8_t devicedata_pool_used[DEVICE_DATA_POOL_BLOCK_COUNT];
 static DataBlock_t *DeviceData_Batch = NULL;
+static uint32_t s_batch_start;
+#define BATCH_TIMEOUT_MS  2000U
 
 /* 在临界区内从静态池取得一个空闲数据块。 */
 static DataBlock_t *DeviceData_BlockAllocLocked(void)
@@ -87,11 +89,19 @@ void DeviceData_QueueDeviceSample(const DeviceData_Rx_Data_t *sample)
     if ((block != NULL) &&
         (block->data_count < DEVICE_DATA_RS485_CAPACITY))
     {
+        if (block->data_count == 0U)
+        {
+            s_batch_start = osKernelGetTickCount();
+        }
         block->data[block->data_count] = *sample;
         block->data_count++;
         APP_DEBUG_SET(
             rs485_batch_count,
             block->data_count);
+    }
+    else
+    {
+        APP_DEBUG_ADD(pool_dropped, 1U);
     }
     taskEXIT_CRITICAL();
 
@@ -143,8 +153,20 @@ uint8_t DeviceData_QueueGet(
         return 1U;
     }
 
-    APP_DEBUG_SET(net_waiting_queue, 1U);
-    return 0U;
+    /* 从站停机时也要送出未满的尾块。只在队列空时取走，避免抢走满块。 */
+    taskENTER_CRITICAL();
+    if (DeviceData_Batch != NULL && DeviceData_Batch->data_count > 0U &&
+        DeviceData_Batch->data_count < DEVICE_DATA_RS485_CAPACITY &&
+        osKernelGetTickCount() - s_batch_start >= pdMS_TO_TICKS(BATCH_TIMEOUT_MS) &&
+        osMessageQueueGetCount(Queue_DeviceData_RxHandle) == 0U)
+    {
+        item->data_ptr = DeviceData_Batch;
+        DeviceData_Batch = NULL;
+        APP_DEBUG_SET(rs485_batch_count, 0U);
+        APP_DEBUG_SET(net_waiting_queue, 0U);
+    }
+    taskEXIT_CRITICAL();
+    return (item->data_ptr != NULL) ? 1U : 0U;
 }
 
 /* 将Task_Net处理完成的数据块归还静态池。 */
