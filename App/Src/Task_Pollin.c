@@ -13,6 +13,7 @@
         RS485_PublishDeviceData                 将轮询结果发布到Queue_DeviceData_Rx          
         Task_Pollin_Run                         freertos任务入口函数
 ***********************************************************************/
+#include <string.h>
 #include "cmsis_os.h"
 
 #include "app_tasks.h"
@@ -21,7 +22,7 @@
 
 #define RS485_POLL_MAX_RETRIES 3U       //最大重试次数
 #define RS485_POLL_RETRY_DELAY_MS 100U
-#define RS485_POLL_IDLE_DELAY_MS 10U
+#define POLLIN_BOOT_WAIT_MS  3000U
 
 /* 轮询状态结构体 */
 typedef struct
@@ -34,13 +35,14 @@ typedef struct
     union RS485_DeviceRuntime_t device_runtime;       //运行态参数(解析函数计算时会用到)
 } RS485_SlaveMachineState_t;            
 
-static RS485_SlaveMachineState_t
-    RS485_SlaveMachineStates[RS485_SLAVE_MACHINE_COUNT];//设备状态表，每个设备都有
+/* Pollin 独占运行表及设备私有状态。Flash 中仅保存可移植的模板编号。 */
+static RS485_SlaveMachine_t RS485_SlaveMachines[SLAVE_CONFIG_CAPACITY];
+static RS485_SlaveMachineState_t RS485_SlaveMachineStates[SLAVE_CONFIG_CAPACITY];
 
 /* 就绪队列保存设备索引，保证同一时刻到期的设备按FIFO顺序轮询 */
 typedef struct
 {
-    uint16_t device_index[RS485_SLAVE_MACHINE_COUNT];
+    uint16_t device_index[SLAVE_CONFIG_CAPACITY];
     uint16_t head;
     uint16_t count;
 } RS485_ReadyQueue_t;
@@ -48,7 +50,7 @@ typedef struct
 /* 等待队列保存设备索引，按next_poll_tick维护最小堆 */
 typedef struct
 {
-    uint16_t device_index[RS485_SLAVE_MACHINE_COUNT];
+    uint16_t device_index[SLAVE_CONFIG_CAPACITY];
     uint16_t count;
 } RS485_WaitHeap_t;
 
@@ -184,14 +186,14 @@ static uint8_t RS485_ReadyQueuePush(uint16_t device_index)
 {
     uint16_t tail_index;
 
-    if (machine_ready.count >= RS485_SLAVE_MACHINE_COUNT)
+    if (machine_ready.count >= SLAVE_CONFIG_CAPACITY)
     {
         return 0U;
     }
 
     tail_index =
         (uint16_t)((machine_ready.head + machine_ready.count) %
-                   RS485_SLAVE_MACHINE_COUNT);
+                   SLAVE_CONFIG_CAPACITY);
     machine_ready.device_index[tail_index] = device_index;
     machine_ready.count++;
     return 1U;
@@ -208,7 +210,7 @@ static uint8_t RS485_ReadyQueuePop(uint16_t *device_index)
     *device_index = machine_ready.device_index[machine_ready.head];
     machine_ready.head =
         (uint16_t)((machine_ready.head + 1U) %
-                   RS485_SLAVE_MACHINE_COUNT);
+                   SLAVE_CONFIG_CAPACITY);
     machine_ready.count--;
     return 1U;
 }
@@ -219,7 +221,7 @@ static void RS485_WaitHeapPush(uint16_t device_index)
     uint16_t child_index;
     uint16_t parent_index;
 
-    if (machine_wait.count >= RS485_SLAVE_MACHINE_COUNT)
+    if (machine_wait.count >= SLAVE_CONFIG_CAPACITY)
     {
         return;
     }
@@ -298,22 +300,55 @@ static uint8_t RS485_WaitHeapPop(uint16_t *device_index)
 /* 将所有启用设备加入等待堆，首次轮询时间从当前时刻开始判定。 */
 static void RS485_DeviceSchedulerInit(void)
 {
+    static SlaveTable_t snapshot;
+    uint32_t sequence;
+    uint32_t now_tick = osKernelGetTickCount();
     uint16_t device_index;
 
+    SlaveConfig_Snapshot(&snapshot, &sequence);
+    memset(RS485_SlaveMachines, 0, sizeof(RS485_SlaveMachines));
+    memset(RS485_SlaveMachineStates, 0, sizeof(RS485_SlaveMachineStates));
+    APP_DEBUG_SET(rs485_online, 0U);
     machine_ready.head = 0U;
     machine_ready.count = 0U;
     machine_wait.count = 0U;
 
     for (device_index = 0U;//从0开始遍历所有设备索引
-         device_index < RS485_SLAVE_MACHINE_COUNT;
+         device_index < SLAVE_CONFIG_CAPACITY;
          device_index++)
     {
-        if (RS485_SlaveMachines[device_index].enabled != 0U)
+        const SlaveInstance_t *entry = &snapshot.slots[device_index];
+        RS485_SlaveMachine_t *device = &RS485_SlaveMachines[device_index];
+        if (!entry->valid)
         {
-            RS485_SlaveMachineStates[device_index].next_poll_tick = 0U;
+            continue;
+        }
+        device->enabled = entry->enabled;
+        device->slave_address = entry->slave_address;
+        device->poll_interval_ms = entry->poll_interval_ms;
+        device->profile = SlaveConfig_ResolveProfile(entry->profile_id);
+        if (device->enabled && device->profile != NULL)
+        {
+            RS485_SlaveMachineStates[device_index].next_poll_tick = now_tick;
             RS485_WaitHeapPush(device_index);
         }
     }
+    APP_DEBUG_SET(slave_enabled, machine_wait.count);
+    APP_DEBUG_SET(slave_config_applied, sequence);
+    APP_DEBUG_ADD(slave_config_loads, 1U);
+}
+
+/* 处理长周期时避免毫秒乘以 tick 频率发生 32 位溢出。 */
+static uint32_t PollIntervalTicks(uint32_t ms)
+{
+    return (uint32_t)(((uint64_t)ms * osKernelGetTickFreq() + 999U) / 1000U);
+}
+
+/* 等待期间允许配置事件提前唤醒，超时错误码不能按位当作更新事件。 */
+static uint8_t ConfigUpdated(uint32_t timeout)
+{
+    uint32_t flags = osThreadFlagsWait(POLLIN_FLAG_CONFIG_UPDATE, osFlagsWaitAny, timeout);
+    return (flags & osFlagsError) == 0U && (flags & POLLIN_FLAG_CONFIG_UPDATE) != 0U;
 }
 
 /**
@@ -423,8 +458,7 @@ static uint32_t RS485_HandlePollFailure(
 
     retry_ticks =
         (RS485_POLL_RETRY_DELAY_MS * osKernelGetTickFreq()) / 1000U;
-    interval_ticks =
-        (device->poll_interval_ms * osKernelGetTickFreq()) / 1000U;
+    interval_ticks = PollIntervalTicks(device->poll_interval_ms);
 
     if ((error_code != NMBS_ERROR_INVALID_ARGUMENT) &&
         (device_state->retry_count < RS485_POLL_MAX_RETRIES))  //可重试
@@ -462,6 +496,7 @@ void Task_Pollin_Run(void *argument)
     uint32_t wait_ticks;
     uint16_t device_index;
     uint16_t due_device_index;
+    uint8_t reload;
     RS485_Status_t result;  /* 0: OK, 1: error; details in response.error_code */
     const RS485_SlaveMachine_t *device;
     const RS485_FuncTemplate_t *function;           //device 中 有 function，用一个临时指针保留本次调用选中的子配置，不在多个函数间重复解析。
@@ -469,10 +504,17 @@ void Task_Pollin_Run(void *argument)
 
     (void)argument;
 
-    RS485_DeviceSchedulerInit();
+    /* FStorage 在首次读取后发事件。异常超时先用出厂表，迟到的事件仍可重载。 */
+    (void)ConfigUpdated(pdMS_TO_TICKS(POLLIN_BOOT_WAIT_MS));
+    reload = 1U;
 
     for (;;)
     {
+        if (reload || ConfigUpdated(0U))
+        {
+            RS485_DeviceSchedulerInit();
+            reload = 0U;
+        }
         now_tick = osKernelGetTickCount();
 
         /* 将等待堆中所有已经到期的设备按到期顺序移入FIFO就绪队列。 */
@@ -496,7 +538,8 @@ void Task_Pollin_Run(void *argument)
 
             if (machine_wait.count == 0U)
             {
-                osDelay(RS485_POLL_IDLE_DELAY_MS);
+                /* 空表或全部暂停时，仅有新配置能重新启动轮询。 */
+                reload = ConfigUpdated(osWaitForever);
                 continue;
             }
 
@@ -508,7 +551,7 @@ void Task_Pollin_Run(void *argument)
             {
                 wait_ticks = 1U;
             }
-            osDelay(wait_ticks);
+            reload = ConfigUpdated(wait_ticks);
             continue;
         }
 
@@ -519,8 +562,7 @@ void Task_Pollin_Run(void *argument)
         function = NULL;                                        
         device_state = &RS485_SlaveMachineStates[device_index];
         cycle_start_tick = osKernelGetTickCount();
-        interval_ticks =
-            (device->poll_interval_ms * osKernelGetTickFreq()) / 1000U;
+        interval_ticks = PollIntervalTicks(device->poll_interval_ms);
 
         /*
          * 设备到期后连续执行全部功能码。不同功能码之间不设置设备
@@ -528,6 +570,12 @@ void Task_Pollin_Run(void *argument)
          */
         for (;;)
         {
+            /* 请求与响应之间绝不切换实例，帧结束后可放弃旧表的后续功能。 */
+            if (ConfigUpdated(0U))
+            {
+                reload = 1U;
+                break;
+            }
             response = (Modbus_Response_t){
                 .status = RS485_STATUS_ERROR
             };
@@ -592,10 +640,17 @@ void Task_Pollin_Run(void *argument)
                 break;
             }
 
-            osDelay(wait_ticks);
+            if (ConfigUpdated(wait_ticks))
+            {
+                reload = 1U;
+                break;
+            }
         }
 
         /* 单个设备完整周期结束后重新进入等待堆，等待下一次设备到期。 */
-        RS485_WaitHeapPush(device_index);
+        if (!reload)
+        {
+            RS485_WaitHeapPush(device_index);
+        }
     }
 }

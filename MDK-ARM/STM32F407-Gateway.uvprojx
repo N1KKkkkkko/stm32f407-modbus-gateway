@@ -6145,6 +6145,21 @@
           <GroupName>App/Inc</GroupName>
           <Files>
             <File>
+              <FileName>slave_config.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\App\Inc\slave_config.h</FilePath>
+            </File>
+            <File>
+              <FileName>MathTransFunc.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\App\Inc\MathTransFunc.h</FilePath>
+            </File>
+            <File>
+              <FileName>flash_crc.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\App\Inc\flash_crc.h</FilePath>
+            </File>
+            <File>
               <FileName>offline_log.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\App\Inc\offline_log.h</FilePath>
@@ -6183,6 +6198,16 @@
               <FileName>Task_FStorage.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\App\Src\Task_FStorage.c</FilePath>
+            </File>
+            <File>
+              <FileName>slave_config.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\App\Src\slave_config.c</FilePath>
+            </File>
+            <File>
+              <FileName>MathTransFunc.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\App\Src\MathTransFunc.c</FilePath>
             </File>
             <File>
               <FileName>offline_log.c</FileName>

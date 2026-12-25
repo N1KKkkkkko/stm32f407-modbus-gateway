@@ -3,6 +3,7 @@
 #include "main.h"
 #include "app_tasks.h"
 #include "offline_log.h"
+#include "slave_config.h"
 
 #define FLASH_SERVICE_MS        50U
 #define FLASH_RETRY_MS         500U
@@ -81,6 +82,8 @@ static uint8_t Flash_Mount(void)
 {
     W25Q64_Status_t status = W25Q64_Init();
     APP_DEBUG_SET(flash_driver_status, status);
+    /* 先唤醒 Pollin，避免配置加载依赖整片离线日志扫描。 */
+    SlaveConfig_Start(status == W25Q64_STATUS_OK);
     if (status != W25Q64_STATUS_OK || OfflineLog_Mount() != LOG_OK)
     {
         Flash_ReportError(LOG_IO_ERROR);
@@ -173,6 +176,8 @@ void Task_FStorage_Run(void *argument)
         {
             osDelay(pdMS_TO_TICKS(FLASH_RETRY_MS));
         }
+        /* 每轮至多处理一个实例表请求，仍给补传和离线写入服务机会。 */
+        SlaveConfig_Service();
         if (s_mounted)
         {
             Flash_ServiceHistory();

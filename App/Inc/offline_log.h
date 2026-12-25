@@ -4,7 +4,7 @@
 #include "app_message.h"
 #include "W25Q64_SPI.h"
 
-/* 前 64 KiB 留给配置扩展。修改分区前需先导出旧数据。 */
+/* 前 64 KiB 含实例表 A/B 及预留空间。修改分区前需先导出旧数据。 */
 #define OFFLINE_FLASH_BASE      W25Q64_BLOCK_SIZE
 #define OFFLINE_FLASH_END       W25Q64_CAPACITY
 

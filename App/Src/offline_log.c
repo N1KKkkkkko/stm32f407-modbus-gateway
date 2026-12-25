@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "offline_log.h"
+#include "flash_crc.h"
 
 #define LOG_MAGIC       0x314C5747UL   /* 小端 "GWL1" */
 #define SLOT_BYTES      512U
@@ -57,28 +58,11 @@ static uint32_t SlotAddress(uint32_t slot)
     return OFFLINE_FLASH_BASE + slot * SLOT_BYTES;
 }
 
-static uint32_t LogCrc(const void *data, uint32_t length)
-{
-    const uint8_t *p = (const uint8_t *)data;
-    uint32_t crc = 0xFFFFFFFFU;
-    uint32_t bit;
-
-    while (length-- != 0U)
-    {
-        crc ^= *p++;
-        for (bit = 0U; bit < 8U; bit++)
-        {
-            crc = (crc >> 1U) ^ ((crc & 1U) ? 0xEDB88320U : 0U);
-        }
-    }
-    return ~crc;
-}
-
 static uint8_t HeaderValid(const LogHeader_t *h)
 {
     return (h->magic == LOG_MAGIC && h->count > 0U &&
             h->count <= DATA_PER_BLOCK &&
-            h->header_crc == LogCrc(h, offsetof(LogHeader_t, header_crc)));
+            h->header_crc == Flash_Crc32(h, offsetof(LogHeader_t, header_crc)));
 }
 
 static uint32_t FirstPending(const LogHeader_t *h)
@@ -254,15 +238,15 @@ OfflineResult_t OfflineLog_Append(const DataBlock_t *block)
     h->sequence = s_sequence + 1U;
     h->count = block->data_count;
     memcpy(s_slot.data, block->data, bytes);
-    h->data_crc = LogCrc(s_slot.data, bytes);
-    h->header_crc = LogCrc(h, offsetof(LogHeader_t, header_crc));
+    h->data_crc = Flash_Crc32(s_slot.data, bytes);
+    h->header_crc = Flash_Crc32(h, offsetof(LogHeader_t, header_crc));
 
     /* 回读校验后才写提交标记，半写记录不会成为有效历史。 */
     if (W25Q64_Program(address, (const uint8_t *)&s_slot, sizeof(*h) + bytes) != W25Q64_STATUS_OK ||
         W25Q64_Read(address, (uint8_t *)&s_slot, sizeof(*h) + bytes) != W25Q64_STATUS_OK ||
         !HeaderValid(h) || h->sequence != s_sequence + 1U || h->count != block->data_count ||
         h->committed != 0xFFU || FirstPending(h) != 0U ||
-        h->data_crc != LogCrc(s_slot.data, bytes))
+        h->data_crc != Flash_Crc32(s_slot.data, bytes))
     {
         return LOG_IO_ERROR;
     }
@@ -325,7 +309,7 @@ OfflineResult_t OfflineLog_Peek(OfflineItem_t *item)
     {
         return LOG_IO_ERROR;
     }
-    if (LogCrc(s_slot.data, h->count * sizeof(s_slot.data[0])) != h->data_crc)
+    if (Flash_Crc32(s_slot.data, h->count * sizeof(s_slot.data[0])) != h->data_crc)
     {
         /* 损坏的槽跳过本次回放，保留介质现场，不能伪造 PUBACK。 */
         s_count -= h->count - index;

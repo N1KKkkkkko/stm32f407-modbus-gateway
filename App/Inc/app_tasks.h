@@ -82,6 +82,11 @@ typedef struct
     volatile uint32_t flash_bad_slots;
     volatile uint32_t flash_last_error;   // OfflineResult_t
     volatile uint32_t flash_driver_status;// W25Q64_Init 返回值
+    volatile uint32_t slave_config_result;  // 最近一次配置处理结果 SlaveConfigResult_t
+    volatile uint32_t slave_config_saved;   // 已确认的 Flash 版本
+    volatile uint32_t slave_config_applied; // Pollin 当前使用的版本
+    volatile uint32_t slave_config_loads;   // 含启动在内的调度器重建次数
+    volatile uint32_t slave_enabled;        // 当前参与轮询的设备数
 
     volatile uint32_t pollin_stage;
     volatile uint32_t rs485_stage;

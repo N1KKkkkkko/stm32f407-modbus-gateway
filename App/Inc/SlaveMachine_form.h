@@ -13,6 +13,7 @@
 
 #include "app_message.h"
 #include "app_protocal.h"
+#include "slave_config.h"
 #include "dev_acrel_dtsd1352.h"
 
 #define RS485_ARRAY_COUNT(array) \
@@ -96,19 +97,10 @@ static const DeviceTypeProfile_t Acrel_DTSD1352_Profile =
 };
 
 
-/* =============================================== 从站设备表（设备轮询表） ========================================================= */
+/* =============================================== 从站设备表（设备轮询表）========================================================= */
 
-// 从站设备表的下标即为device_index
-static const RS485_SlaveMachine_t RS485_SlaveMachines[] =
-{
-    {
-        .enabled = 1U,
-        .slave_address = 1U,
-        .poll_interval_ms = 500U,
-        .profile = &Acrel_DTSD1352_Profile
-    }
-};
-
-#define RS485_SLAVE_MACHINE_COUNT RS485_ARRAY_COUNT(RS485_SlaveMachines)
+/* 实例表的下标即 device_index。固定编号独立于数组位置和设备数据类型。
+ * 后续扩展动态功能表时，在此处按编号解析模板，保持实例存储格式不变。 */
+const DeviceTypeProfile_t *SlaveConfig_ResolveProfile(uint8_t profile_id);
 
 #endif /* SLAVE_MACHINE_FORM_H */
