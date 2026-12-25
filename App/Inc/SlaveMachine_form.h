@@ -13,13 +13,18 @@
 
 #include "app_message.h"
 #include "app_protocal.h"
-#include "slave_config.h"
 #include "dev_acrel_dtsd1352.h"
 
-#define RS485_ARRAY_COUNT(array) \
-    (sizeof(array) / sizeof((array)[0]))
+/* 固定槽位，功能模板 ID 为 1～8，0 表示无引用。 */
+#define SLAVE_PROFILE_CAPACITY       8U
+#define SLAVE_FUNCTION_CAPACITY      8U
+#define SLAVE_PROFILE_NAME_SIZE     16U
+#define SLAVE_PROFILE_DTSD1352       1U
 
-/* ================= 1.功能表 2.设备解析函数 3.设备类型具体配置 4.设备实例 模板  ================= */
+/* Flash 中使用固定编号，升级固件时不要重排或复用。 */
+#define PACK_DTSD1352_PTCT           1U
+#define PACK_DTSD1352_ENERGY         2U
+#define PACK_DTSD1352_UI             3U
 
 /* 设备类型运行态数据联合体，新设备在此增加自己的运行态参数结构体。 */
 union RS485_DeviceRuntime_t
@@ -35,24 +40,24 @@ typedef void (*RS485_Read_SlaveUnpackData_t)(
     union RS485_DeviceRuntime_t *device_runtime
 );   
 
-/* 功能模板 */
-//包含解析函数指针
+/* V2 存储格式与 Pollin 的只读模板一致。函数地址只在固件中解析。 */
 typedef struct
 {
-    ModbusFunction_t function;                  //功能码
-    uint16_t start_addr;                        //寄存器起始地址
-    uint16_t quantity;                          //寄存器数量
-    RS485_Read_SlaveUnpackData_t pack_data;     //每个功能对应一个解析函数
+    uint16_t function;      // 允许读保持寄存器 03、读输入寄存器 04
+    uint16_t start_addr;    // Modbus 协议地址
+    uint16_t quantity;      // 实际读取的寄存器数
+    uint16_t pack_id;       // 固件解析器编号
 } RS485_FuncTemplate_t;
 
-/* 设备类型具体配置模板 */
-// 设备类型配置表，包含 功能表 ，供设备实例使用
+/* 一个槽位即一种设备功能配置。多个实例可共享，数组顺序即轮询顺序。 */
 typedef struct
 {
-    DeviceType_t device_type;                   //设备类型枚举值                   
-    uint16_t max_regs_per_func;                 //每个功能码最大寄存器数量，避免一次性请求过多寄存器
-    uint8_t func_count;                         //功能码数量
-    const RS485_FuncTemplate_t *func_table;     //一类设备对应功能表
+    DeviceType_t device_type;
+    uint16_t max_regs_per_func;
+    uint8_t func_count;
+    uint8_t valid;
+    char name[SLAVE_PROFILE_NAME_SIZE];  // 可选型号名称，末尾保留零
+    RS485_FuncTemplate_t func_table[SLAVE_FUNCTION_CAPACITY];
 } DeviceTypeProfile_t;
 
 /* 具体从站设备模板 */
@@ -64,43 +69,11 @@ typedef struct
     const DeviceTypeProfile_t *profile;         //设备类型模板
 } RS485_SlaveMachine_t;
 
-/* ================= Acrel DTSD1352 电表 功能表  ================= */
+/* 内置解析器统一核对设备类型、寄存器数量及功能顺序。 */
+uint8_t SlaveProfile_Validate(const DeviceTypeProfile_t *profile);
+RS485_Read_SlaveUnpackData_t SlaveProfile_Parser(uint16_t pack_id);
 
-static const RS485_FuncTemplate_t Acrel_DTSD1352_Funcs[] =
-{
-    {
-        .function = MODBUS_FUNCTION_READ_HOLDING,
-        .start_addr = ACREL_DTSD1352_PT_CT_ADDRESS,
-        .quantity = ACREL_DTSD1352_PT_CT_COUNT,
-        .pack_data = Acrel_DTSD1352_Pack_PTCT                       //PT电压变比,CT电流变比             
-    },
-    {
-        .function = MODBUS_FUNCTION_READ_HOLDING,
-        .start_addr = ACREL_DTSD1352_TOTAL_ENERGY_ADDRESS,
-        .quantity = ACREL_DTSD1352_TOTAL_ENERGY_COUNT,
-        .pack_data = Acrel_DTSD1352_Pack_EnergyTotal                //当前正向总有功电能
-    },
-    {
-        .function = MODBUS_FUNCTION_READ_HOLDING,
-        .start_addr = ACREL_DTSD1352_ABC_VOLATGE_CURRENT_ADDRESS,
-        .quantity = ACREL_DTSD1352_ABC_VOLATGE_CURRENT_COUNT,
-        .pack_data = Acrel_DTSD1352_Pack_Current_Voltage_ABC        //ABC向电压电流             
-    },
-};
-
-static const DeviceTypeProfile_t Acrel_DTSD1352_Profile =
-{
-    .device_type = DEV_TYPE_ACREL_METER,
-    .max_regs_per_func = 6U,
-    .func_count = (uint8_t)RS485_ARRAY_COUNT(Acrel_DTSD1352_Funcs),
-    .func_table = Acrel_DTSD1352_Funcs
-};
-
-
-/* =============================================== 从站设备表（设备轮询表）========================================================= */
-
-/* 实例表的下标即 device_index。固定编号独立于数组位置和设备数据类型。
- * 后续扩展动态功能表时，在此处按编号解析模板，保持实例存储格式不变。 */
+/* 仅 Pollin 使用，返回其当前运行快照内的模板，下一次重载后需重新绑定。 */
 const DeviceTypeProfile_t *SlaveConfig_ResolveProfile(uint8_t profile_id);
 
 #endif /* SLAVE_MACHINE_FORM_H */

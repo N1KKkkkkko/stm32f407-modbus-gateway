@@ -87,6 +87,7 @@ typedef struct
     volatile uint32_t slave_config_applied; // Pollin 当前使用的版本
     volatile uint32_t slave_config_loads;   // 含启动在内的调度器重建次数
     volatile uint32_t slave_enabled;        // 当前参与轮询的设备数
+    volatile uint32_t slave_profiles;       // 当前有效功能模板数量
 
     volatile uint32_t pollin_stage;
     volatile uint32_t rs485_stage;

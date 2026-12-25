@@ -6200,6 +6200,11 @@
               <FilePath>..\App\Src\Task_FStorage.c</FilePath>
             </File>
             <File>
+              <FileName>slave_profile.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\App\Src\slave_profile.c</FilePath>
+            </File>
+            <File>
               <FileName>slave_config.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\App\Src\slave_config.c</FilePath>

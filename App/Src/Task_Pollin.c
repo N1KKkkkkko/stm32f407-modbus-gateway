@@ -19,6 +19,7 @@
 #include "app_tasks.h"
 #include "nanomodbus.h"
 #include "SlaveMachine_form.h"
+#include "slave_config.h"
 
 #define RS485_POLL_MAX_RETRIES 3U       //最大重试次数
 #define RS485_POLL_RETRY_DELAY_MS 100U
@@ -36,6 +37,7 @@ typedef struct
 } RS485_SlaveMachineState_t;            
 
 /* Pollin 独占运行表及设备私有状态。Flash 中仅保存可移植的模板编号。 */
+static SlaveConfigData_t s_poll_config;
 static RS485_SlaveMachine_t RS485_SlaveMachines[SLAVE_CONFIG_CAPACITY];
 static RS485_SlaveMachineState_t RS485_SlaveMachineStates[SLAVE_CONFIG_CAPACITY];
 
@@ -297,15 +299,34 @@ static uint8_t RS485_WaitHeapPop(uint16_t *device_index)
     return 1U;
 }
 
+/* 运行中的设备只引用 Pollin 本地快照，避免存储任务改表时替换在途请求的解析器。 */
+const DeviceTypeProfile_t *SlaveConfig_ResolveProfile(uint8_t profile_id)
+{
+    const DeviceTypeProfile_t *profile;
+    if (profile_id == 0U || profile_id > SLAVE_PROFILE_CAPACITY)
+    {
+        return NULL;
+    }
+    profile = &s_poll_config.profiles[profile_id - 1U];
+    return profile->valid ? profile : NULL;
+}
+
 /* 将所有启用设备加入等待堆，首次轮询时间从当前时刻开始判定。 */
 static void RS485_DeviceSchedulerInit(void)
 {
-    static SlaveTable_t snapshot;
     uint32_t sequence;
     uint32_t now_tick = osKernelGetTickCount();
     uint16_t device_index;
 
-    SlaveConfig_Snapshot(&snapshot, &sequence);
+    SlaveConfig_ReadAll(&s_poll_config, &sequence);
+    APP_DEBUG_SET(slave_profiles, 0U);
+    for (device_index = 0U; device_index < SLAVE_PROFILE_CAPACITY; ++device_index)
+    {
+        if (s_poll_config.profiles[device_index].valid)
+        {
+            APP_DEBUG_ADD(slave_profiles, 1U);
+        }
+    }
     memset(RS485_SlaveMachines, 0, sizeof(RS485_SlaveMachines));
     memset(RS485_SlaveMachineStates, 0, sizeof(RS485_SlaveMachineStates));
     APP_DEBUG_SET(rs485_online, 0U);
@@ -317,7 +338,7 @@ static void RS485_DeviceSchedulerInit(void)
          device_index < SLAVE_CONFIG_CAPACITY;
          device_index++)
     {
-        const SlaveInstance_t *entry = &snapshot.slots[device_index];
+        const SlaveInstance_t *entry = &s_poll_config.instances.slots[device_index];
         RS485_SlaveMachine_t *device = &RS485_SlaveMachines[device_index];
         if (!entry->valid)
         {
@@ -361,23 +382,28 @@ static void RS485_PublishDeviceData(
     union RS485_DeviceRuntime_t *device_runtime)
 {
     DeviceData_Rx_Data_t device_data = {0};
+    RS485_Read_SlaveUnpackData_t pack_data;
 
     if ((device == NULL) ||
         (function == NULL) ||
-        (function->pack_data == NULL) ||
         (response == NULL) ||
         (device_runtime == NULL) ||
         (response->status != RS485_STATUS_OK) ||
-        (response->register_count == 0U))
+        (response->register_count != function->quantity))
     {
         return;
     }
 
+    pack_data = SlaveProfile_Parser(function->pack_id);
+    if (pack_data == NULL)
+    {
+        return;
+    }
     device_data.timestamp = TimeStamp;
     device_data.dev_type = device->profile->device_type;
     device_data.dev_id = device->slave_address;
 
-    function->pack_data(
+    pack_data(
         response->registers,
         response->register_count,
         &device_data,
@@ -408,7 +434,7 @@ static RS485_Status_t RS485_ValidateCurrentFunction(
     profile = device->profile;
 
     if ((profile == NULL) ||
-        (profile->func_table == NULL) ||
+        (profile->func_count > SLAVE_FUNCTION_CAPACITY) ||
         (profile->func_count == 0U) ||
         (profile->max_regs_per_func == 0U))
     {
